@@ -58,6 +58,10 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     private var currentAltitudeM = 0f
     private var lastKnownLocation: Location? = null
     private var waypointLocation: Location? = null
+    private val localTimeFormat = SimpleDateFormat("HH:mm", Locale.getDefault())
+    private val utcTimeFormat = SimpleDateFormat("HH:mm", Locale.US).apply {
+        timeZone = TimeZone.getTimeZone("UTC")
+    }
 
     // --- Ambient Mode ---
     private val ambientCallback = object : AmbientLifecycleObserver.AmbientLifecycleCallback {
@@ -75,6 +79,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
             isAmbient = false
             updateBatteryOptimizationState()
             compassView.setAmbientMode(enabled = false)
+            compassView.requestFocus()
         }
 
         override fun onUpdateAmbient() {
@@ -165,11 +170,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
 
         // FORCE a redraw when returning from a paused state (like dismissing a permission dialog)
         compassView.invalidate()
-
         compassView.requestFocus()
-        if (checkLocationPermission()) {
-            requestLocationUpdatesInternal()
-        }
     }
 
     override fun onPause() {
@@ -235,6 +236,8 @@ class MainActivity : ComponentActivity(), SensorEventListener {
             
             val locationRequest = LocationRequest.Builder(priority, interval)
                 .setMinUpdateIntervalMillis(interval / 2)
+                .setWaitForAccurateLocation(false)
+                .setMaxUpdateDelayMillis(if (isAmbient) interval else 0L)
                 .build()
             
             // Remove existing updates before requesting new ones to ensure frequency change
@@ -277,13 +280,9 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         }
 
         val now = Calendar.getInstance()
-        val localFmt = SimpleDateFormat("HH:mm", Locale.getDefault())
-        localFmt.timeZone = now.timeZone
-        val localStr = localFmt.format(now.time)
-
-        val utcFmt = SimpleDateFormat("HH:mm", Locale.getDefault())
-        utcFmt.timeZone = TimeZone.getTimeZone("UTC")
-        val utcStr = utcFmt.format(now.time)
+        localTimeFormat.timeZone = now.timeZone
+        val localStr = localTimeFormat.format(now.time)
+        val utcStr = utcTimeFormat.format(now.time)
 
         compassView.setGpsData(currentSpeedKmh, currentAltitudeM, declinationDeg, localStr, utcStr, latStr, lonStr)
 

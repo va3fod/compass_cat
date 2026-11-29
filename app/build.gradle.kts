@@ -12,8 +12,8 @@ android {
         // Wear OS 5 (API 34) through Wear OS 7 on Pixel Watch 5 (API 37).
         minSdk = 34
         targetSdk = 37
-        versionCode = 21
-        versionName = "2.1"
+        versionCode = 22
+        versionName = "2.2"
 
     }
 

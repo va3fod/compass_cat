@@ -19,6 +19,10 @@ import android.view.animation.AccelerateInterpolator
 import androidx.core.graphics.toColorInt
 import androidx.core.graphics.withRotation
 import com.compass_cat.R
+import com.compass_cat.util.SmoothAngle
+import com.compass_cat.util.referenceSwitchCardTurn
+import com.compass_cat.util.shortestDelta
+import com.compass_cat.util.wrap360
 import kotlin.math.*
 import kotlin.random.Random
 
@@ -41,6 +45,7 @@ class CompassView @JvmOverloads constructor(
     // --- Paints ---
     private val bezelPaint = Paint().apply { color = Color.WHITE; strokeWidth = 2f; style = Paint.Style.STROKE; isAntiAlias = true }
     private val readoutPaint = Paint().apply { color = Color.WHITE; textSize = 30f; textAlign = Paint.Align.CENTER; isAntiAlias = true; typeface = Typeface.DEFAULT_BOLD }
+    private val bezelLabelPaint = Paint(readoutPaint).apply { isLinearText = true }
     private val magneticReadoutPaint = Paint().apply { color = Color.RED; textSize = 30f; textAlign = Paint.Align.CENTER; isAntiAlias = true; typeface = Typeface.DEFAULT_BOLD }
     private val trueNorthReadoutPaint = Paint().apply { color = Color.BLUE; textSize = 30f; textAlign = Paint.Align.CENTER; isAntiAlias = true; typeface = Typeface.DEFAULT_BOLD }
     private val magneticNeedlePaint = Paint().apply { color = Color.RED; style = Paint.Style.FILL; isAntiAlias = true }
@@ -101,6 +106,51 @@ class CompassView @JvmOverloads constructor(
     private val rotarySensitivity = 4.0f
     private var lastRotaryEventTime = Long.MIN_VALUE
 
+    // Crown and bezel samples arrive in uneven bursts. The target absorbs every
+    // sample immediately; the drawn angle eases toward it on vsync so the rose
+    // turns instead of stepping. The loop stops as soon as the rose catches up.
+    private val bezelAngle = SmoothAngle(
+        circular = false,
+        baseTauSec = 0.055f,
+        fullGlideDeg = 6f,
+        settleDeg = 0.03f,
+        wakeDeg = 0f,
+    )
+    private var hasHeading = false
+    private var motionPosted = false
+    private var lastFrameNanos = 0L
+    private val motionRunnable = Runnable { onMotionFrame() }
+
+    private var bezelBitmap: Bitmap? = null
+    private var bezelCacheRadius = Float.NaN
+    private var bezelCacheTheme = Int.MIN_VALUE
+    private val bezelDrawMatrix = Matrix()
+    private val bezelBitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+        isFilterBitmap = true
+        isDither = true
+    }
+    private val bezelCacheScale = 2f
+    private val bezelCachePad = 6f
+    private var paintsTheme = Int.MIN_VALUE
+    private var paintsAmbient = false
+    private var paintsLowBit = false
+    private var modeSymbolRadius = -1f
+    private var magneticSymbolWidth = 0f
+    private var magneticSymbolHeight = 0f
+    private var magneticSymbolBottom = 0f
+    private var trueSymbolWidth = 0f
+    private var trueSymbolHeight = 0f
+    private var trueSymbolBottom = 0f
+    private val readoutLines = arrayOf("", "", "", "", "", "", "")
+    private var cachedBearingInt = Int.MIN_VALUE
+    private var cachedBrgTrue = false
+    private var cachedSpdBits = Float.NaN.toBits()
+    private var cachedAltBits = Float.NaN.toBits()
+    private var cachedDeclBits = Float.NaN.toBits()
+    private var cachedLocal = "\u0000"
+    private var cachedLat = "\u0000"
+    private var cachedLon = "\u0000"
+
     // Interaction State
     private var isHoldingSymbol = false
     private var isHoldingCenter = false
@@ -139,18 +189,35 @@ class CompassView @JvmOverloads constructor(
 
     // --- Setters ---
     fun setSensorData(azimuth: Float, pitch: Float, roll: Float) {
-        magneticNeedleDeg = (((azimuth % 360f) + 360f) % 360f)
-        this.pitchDeg = pitch
-        this.rollDeg = roll
+        val nextHeading = wrap360(azimuth)
+        // Sub-pixel sensor noise used to redraw the whole face at 15 Hz while
+        // the watch was still. Hold the last visible sample until the move is real.
+        val headingMoved = !hasHeading || abs(shortestDelta(magneticNeedleDeg, nextHeading)) >= 0.2f
+        val levelMoved = !hasHeading || abs(pitch - pitchDeg) >= 0.35f || abs(roll - rollDeg) >= 0.35f
+        if (!headingMoved && !levelMoved) return
+        if (headingMoved) magneticNeedleDeg = nextHeading
+        if (levelMoved) {
+            pitchDeg = pitch
+            rollDeg = roll
+        }
+        hasHeading = true
+        if (isAmbientMode) return
+        if (motionPosted) return
         invalidate()
     }
 
     fun setBezelRotation(angle: Float) {
-        bezelRotationDeg = (((angle % 360f) + 360f) % 360f)
-        invalidate()
+        val desired = wrap360(angle)
+        bezelAngle.add(shortestDelta(wrap360(bezelAngle.target), desired))
+        afterBezelTargetChanged()
     }
 
     fun setGpsData(speed: Float, altitude: Float, decl: Float, local: String, utc: String, lat: String = "---", lon: String = "---") {
+        if (speedKmh == speed && altitudeM == altitude && declDeg == decl &&
+            localTime == local && utcTime == utc && latStr == lat && lonStr == lon
+        ) {
+            return
+        }
         speedKmh = speed
         altitudeM = altitude
         declDeg = decl
@@ -162,6 +229,7 @@ class CompassView @JvmOverloads constructor(
     }
 
     fun setWaypointBearing(bearing: Float?) {
+        if (waypointBearing == bearing) return
         waypointBearing = bearing
         invalidate()
     }
@@ -189,6 +257,7 @@ class CompassView @JvmOverloads constructor(
             isAmbientMode = enabled
             isLowBitAmbient = lowBitNow
             burnInProtectionRequired = burnInNow
+            if (enabled) stopMotion(snap = true)
             invalidate()
         }
     }
@@ -200,8 +269,12 @@ class CompassView @JvmOverloads constructor(
         // The focused view and the activity can both observe one crown event.
         if (event.eventTime == lastRotaryEventTime) return true
         lastRotaryEventTime = event.eventTime
-        val delta = -event.getAxisValue(MotionEvent.AXIS_SCROLL)
-        setBezelRotation(bezelRotationDeg + (delta * rotarySensitivity))
+        val deltaDeg = -event.getAxisValue(MotionEvent.AXIS_SCROLL) * rotarySensitivity
+        if (deltaDeg == 0f) return true
+        // Add to the target, not the drawn angle. Events between frames must stack,
+        // or a fast spin is clipped back to whatever has been painted so far.
+        bezelAngle.add(deltaDeg)
+        afterBezelTargetChanged()
         return true
     }
 
@@ -324,9 +397,7 @@ class CompassView @JvmOverloads constructor(
                             // --- SINGLE TAP TRIGGER ---
                             lastTapTimeMs = currentTime
                             singleTapRunnable = Runnable {
-                                showTrueNorth = !showTrueNorth
-                                performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                                invalidate()
+                                toggleBearingReference()
                                 singleTapRunnable = null
                             }
                             interactionHandler.postDelayed(singleTapRunnable!!, singleTapConfirmDelayMs)
@@ -530,13 +601,13 @@ class CompassView @JvmOverloads constructor(
         val mainRadius = (edgeRadius * 0.90f)
 
         // Update paint colors for Theme/Ambient
-        updatePaintsForTheme()
+        ensureThemePaints()
 
-        // 1) Draw Bezel
+        // 1) Draw Bezel. Interactive mode rotates a cached dial so ticks and
+        // cardinal labels stay smooth at fractional degrees.
         if (!isAmbientMode) {
-            canvas.withRotation(bezelRotationDeg) { drawBezel(this, edgeRadius) }
+            drawCachedBezel(canvas, edgeRadius)
         } else {
-            // Simplified bezel for ambient
             drawAmbientBezel(canvas, edgeRadius)
         }
 
@@ -604,7 +675,17 @@ class CompassView @JvmOverloads constructor(
         }
     }
 
-    private fun updatePaintsForTheme() {
+    private fun ensureThemePaints() {
+        if (paintsTheme == currentThemeIndex && paintsAmbient == isAmbientMode && paintsLowBit == isLowBitAmbient) {
+            return
+        }
+        paintsTheme = currentThemeIndex
+        paintsAmbient = isAmbientMode
+        paintsLowBit = isLowBitAmbient
+        applyThemeColors()
+    }
+
+    private fun applyThemeColors() {
         if (isAmbientMode) {
             val ambientColor = Color.WHITE
             val ambientAntiAlias = !isLowBitAmbient
@@ -613,6 +694,8 @@ class CompassView @JvmOverloads constructor(
             bezelPaint.isAntiAlias = ambientAntiAlias
             readoutPaint.color = ambientColor
             readoutPaint.isAntiAlias = ambientAntiAlias
+            bezelLabelPaint.color = ambientColor
+            bezelLabelPaint.isAntiAlias = ambientAntiAlias
             magneticReadoutPaint.color = ambientColor
             magneticReadoutPaint.isAntiAlias = ambientAntiAlias
             trueNorthReadoutPaint.color = ambientColor
@@ -626,6 +709,7 @@ class CompassView @JvmOverloads constructor(
 
         bezelPaint.isAntiAlias = true
         readoutPaint.isAntiAlias = true
+        bezelLabelPaint.isAntiAlias = true
         magneticReadoutPaint.isAntiAlias = true
         trueNorthReadoutPaint.isAntiAlias = true
 
@@ -637,12 +721,13 @@ class CompassView @JvmOverloads constructor(
         val accent = when (currentThemeIndex) {
             1 -> Color.RED
             2 -> Color.GREEN
-            else -> "#ADD8E6".toColorInt()
+            else -> colorAccentNormal
         }
-        
+
         bezelPaint.color = primary
         bezelPaint.strokeWidth = 2f
         readoutPaint.color = primary
+        bezelLabelPaint.color = primary
         magneticReadoutPaint.color = Color.RED
         trueNorthReadoutPaint.color = if (currentThemeIndex != 0) primary else Color.BLUE
         magneticNeedlePaint.color = Color.RED
@@ -653,7 +738,11 @@ class CompassView @JvmOverloads constructor(
         catSymbolMagneticPaint.color = Color.RED
         catSymbolTrueNorthPaint.color = if (currentThemeIndex != 0) primary else Color.BLUE
         bubbleLevelOutlinePaint.color = if (currentThemeIndex != 0) primary else Color.DKGRAY
-        bubbleLevelBubblePaint.color = if (currentThemeIndex == 1) "#44FF0000".toColorInt() else if (currentThemeIndex == 2) "#4400FF00".toColorInt() else "#88FFFFFF".toColorInt()
+        bubbleLevelBubblePaint.color = when (currentThemeIndex) {
+            1 -> colorBubbleRed
+            2 -> colorBubbleGreen
+            else -> colorBubbleNormal
+        }
         goToNeedlePaint.color = if (currentThemeIndex != 0) primary else Color.YELLOW
     }
 
@@ -666,6 +755,10 @@ class CompassView @JvmOverloads constructor(
         }
     }
 
+    private val colorAccentNormal = "#ADD8E6".toColorInt()
+    private val colorBubbleRed = "#44FF0000".toColorInt()
+    private val colorBubbleGreen = "#4400FF00".toColorInt()
+    private val colorBubbleNormal = "#88FFFFFF".toColorInt()
     private val warningPaint = Paint().apply { textAlign = Paint.Align.CENTER; isAntiAlias = true; typeface = Typeface.DEFAULT_BOLD }
     private val scratchPath = Path()
 
@@ -730,9 +823,9 @@ class CompassView @JvmOverloads constructor(
         val textRadius = (radius * 0.80f)
         for ((angle, label) in listOf(0 to "N", 90 to "E", 180 to "S", 270 to "W")) {
             val rad = Math.toRadians(angle.toDouble()).toFloat()
-            readoutPaint.getTextBounds(label, 0, label.length, tempTextBounds)
+            bezelLabelPaint.getTextBounds(label, 0, label.length, tempTextBounds)
             val textHeightOffset = (tempTextBounds.height() / 2f)
-            canvas.drawText(label, (textRadius * sin(rad)), ((-textRadius * cos(rad)) + textHeightOffset), readoutPaint)
+            canvas.drawText(label, (textRadius * sin(rad)), ((-textRadius * cos(rad)) + textHeightOffset), bezelLabelPaint)
         }
     }
 
@@ -753,10 +846,11 @@ class CompassView @JvmOverloads constructor(
             currentPaint = catSymbolMagneticPaint
         }
 
-        currentPaint.getTextBounds(currentSymbol, 0, currentSymbol.length, tempTextBounds)
-        val textHeight = tempTextBounds.height().toFloat()
-        val textWidth = currentPaint.measureText(currentSymbol)
-        val yOffset = ((textHeight / 2f) - tempTextBounds.bottom)
+        ensureModeSymbolMetrics(radius)
+        val textHeight = if (showTrueNorth) trueSymbolHeight else magneticSymbolHeight
+        val textWidth = if (showTrueNorth) trueSymbolWidth else magneticSymbolWidth
+        val symbolBottom = if (showTrueNorth) trueSymbolBottom else magneticSymbolBottom
+        val yOffset = ((textHeight / 2f) - symbolBottom)
 
         val symbolX = (-radius * 0.60f)
         val symbolY = 0f
@@ -812,30 +906,17 @@ class CompassView @JvmOverloads constructor(
     }
 
     private fun drawReadouts(canvas: Canvas) {
-        val magneticHeading = magneticNeedleDeg
-        val trueHeading = (((magneticNeedleDeg + declDeg) + 360f) % 360f)
-        val headingToReference = if (showTrueNorth) trueHeading else magneticHeading
-
-        val bearing = (((360f - bezelRotationDeg) + 360f) % 360f)
-        val bearingSuffix = if (showTrueNorth) "°T" else "°M"
-        val lineBRGUpdated = "BRG ${bearing.toInt()}$bearingSuffix"
-        val lineSpd = "Spd: %.1f km/h".format(speedKmh)
-        val lineAlt = "Alt: %.0f m".format(altitudeM)
-        val lineLocal = "Loc: $localTime"
-        val lineDecl = "Decl: %+.1f°".format(declDeg)
-        val lineLat = "Lat: $latStr"
-        val lineLon = "Lon: $lonStr"
-        val lines = listOf(lineBRGUpdated, lineSpd, lineAlt, lineLocal, lineDecl, lineLat, lineLon)
+        refreshReadoutCache()
 
         val textHeight = (readoutPaint.descent() - readoutPaint.ascent())
         val lineSpacing = (textHeight * 1.15f)
-        val totalHeight = ((lines.size - 1) * lineSpacing)
+        val totalHeight = ((readoutLines.size - 1) * lineSpacing)
         var currentY = ((-totalHeight / 2f) - readoutPaint.ascent())
 
         val brgPaint = if (showTrueNorth) trueNorthReadoutPaint else magneticReadoutPaint
-        for ((index, line) in lines.withIndex()) {
+        for (index in readoutLines.indices) {
             val paintToUse = if (index == 0) brgPaint else readoutPaint
-            canvas.drawText(line, 0f, currentY, paintToUse)
+            canvas.drawText(readoutLines[index], 0f, currentY, paintToUse)
             currentY += lineSpacing
         }
     }
@@ -959,7 +1040,188 @@ class CompassView @JvmOverloads constructor(
         var life: Float = 1.0f,
     )
 
+    private fun toggleBearingReference() {
+        showTrueNorth = !showTrueNorth
+        // Keep the same direction on the ground. True = magnetic + declination,
+        // and the card turns so the index number matches that course.
+        val cardTurn = referenceSwitchCardTurn(showTrueNorth, declDeg)
+        if (cardTurn != 0f) {
+            bezelAngle.add(cardTurn)
+            afterBezelTargetChanged()
+        }
+        performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+        invalidate()
+    }
+
+    private fun afterBezelTargetChanged() {
+        if (isAmbientMode || !isShown) {
+            bezelAngle.snap()
+            publishDrawn()
+            invalidate()
+            return
+        }
+        postMotionFrame()
+    }
+
+    private fun postMotionFrame() {
+        if (motionPosted || isAmbientMode) return
+        motionPosted = true
+        postOnAnimation(motionRunnable)
+    }
+
+    private fun onMotionFrame() {
+        motionPosted = false
+        val now = System.nanoTime()
+        val dt = if (lastFrameNanos == 0L) {
+            1f / 60f
+        } else {
+            ((now - lastFrameNanos) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
+        }
+        lastFrameNanos = now
+        val moving = stepMotion(dt)
+        publishDrawn()
+        invalidate()
+        if (moving && isShown && !isAmbientMode) {
+            postMotionFrame()
+        } else {
+            lastFrameNanos = 0L
+        }
+    }
+
+    private fun stepMotion(dt: Float): Boolean {
+        val bezelMoving = bezelAngle.step(dt)
+        if (!bezelMoving) bezelAngle.rebase()
+        return bezelMoving
+    }
+
+    private fun publishDrawn() {
+        bezelRotationDeg = wrap360(bezelAngle.value)
+    }
+
+    private fun stopMotion(snap: Boolean) {
+        motionPosted = false
+        removeCallbacks(motionRunnable)
+        lastFrameNanos = 0L
+        if (!snap) return
+        bezelAngle.snap()
+        publishDrawn()
+    }
+
+    private fun drawCachedBezel(canvas: Canvas, radius: Float) {
+        if (radius <= 1f) return
+        val bitmap = bezelBitmapFor(radius)
+        val cx = bitmap.width / 2f
+        val cy = bitmap.height / 2f
+        bezelDrawMatrix.setTranslate(-cx, -cy)
+        bezelDrawMatrix.postScale(1f / bezelCacheScale, 1f / bezelCacheScale)
+        bezelDrawMatrix.postRotate(bezelRotationDeg)
+        canvas.drawBitmap(bitmap, bezelDrawMatrix, bezelBitmapPaint)
+    }
+
+    private fun bezelBitmapFor(radius: Float): Bitmap {
+        val cached = bezelBitmap
+        if (cached != null && !cached.isRecycled &&
+            bezelCacheRadius == radius &&
+            bezelCacheTheme == currentThemeIndex
+        ) {
+            return cached
+        }
+        val diameter = ceil((radius + bezelCachePad) * 2f * bezelCacheScale).toInt().coerceAtLeast(1)
+        val bitmap = Bitmap.createBitmap(diameter, diameter, Bitmap.Config.ARGB_8888)
+        bitmap.density = resources.displayMetrics.densityDpi
+        val cacheCanvas = Canvas(bitmap)
+        cacheCanvas.translate(diameter / 2f, diameter / 2f)
+        cacheCanvas.scale(bezelCacheScale, bezelCacheScale)
+        drawBezel(cacheCanvas, radius)
+        val previous = bezelBitmap
+        bezelBitmap = bitmap
+        bezelCacheRadius = radius
+        bezelCacheTheme = currentThemeIndex
+        if (previous != null) releaseBezelBitmap(previous)
+        return bitmap
+    }
+
+    private fun recycleBezelBitmap() {
+        val bitmap = bezelBitmap ?: return
+        bezelBitmap = null
+        bezelCacheRadius = Float.NaN
+        bezelCacheTheme = Int.MIN_VALUE
+        releaseBezelBitmap(bitmap)
+    }
+
+    private fun releaseBezelBitmap(bitmap: Bitmap) {
+        if (bitmap.isRecycled) return
+        if (!isAttachedToWindow) {
+            bitmap.recycle()
+            return
+        }
+        // The previous frame may still be sampling this buffer. Free it after draw.
+        post {
+            if (!bitmap.isRecycled) bitmap.recycle()
+        }
+    }
+
+    private fun refreshReadoutCache() {
+        val bearingInt = (((360f - bezelRotationDeg) + 360f) % 360f).toInt()
+        if (bearingInt != cachedBearingInt || showTrueNorth != cachedBrgTrue) {
+            cachedBearingInt = bearingInt
+            cachedBrgTrue = showTrueNorth
+            val suffix = if (showTrueNorth) "°T" else "°M"
+            readoutLines[0] = "BRG $bearingInt$suffix"
+        }
+        if (speedKmh.toBits() != cachedSpdBits) {
+            cachedSpdBits = speedKmh.toBits()
+            readoutLines[1] = "Spd: %.1f km/h".format(speedKmh)
+        }
+        if (altitudeM.toBits() != cachedAltBits) {
+            cachedAltBits = altitudeM.toBits()
+            readoutLines[2] = "Alt: %.0f m".format(altitudeM)
+        }
+        if (localTime != cachedLocal) {
+            cachedLocal = localTime
+            readoutLines[3] = "Loc: $localTime"
+        }
+        if (declDeg.toBits() != cachedDeclBits) {
+            cachedDeclBits = declDeg.toBits()
+            readoutLines[4] = "Decl: %+.1f°".format(declDeg)
+        }
+        if (latStr != cachedLat) {
+            cachedLat = latStr
+            readoutLines[5] = "Lat: $latStr"
+        }
+        if (lonStr != cachedLon) {
+            cachedLon = lonStr
+            readoutLines[6] = "Lon: $lonStr"
+        }
+    }
+
+    private fun ensureModeSymbolMetrics(radius: Float) {
+        if (modeSymbolRadius == radius) return
+        modeSymbolRadius = radius
+        catSymbolMagneticPaint.getTextBounds(magneticNorthSymbol, 0, magneticNorthSymbol.length, tempTextBounds)
+        magneticSymbolHeight = tempTextBounds.height().toFloat()
+        magneticSymbolBottom = tempTextBounds.bottom.toFloat()
+        magneticSymbolWidth = catSymbolMagneticPaint.measureText(magneticNorthSymbol)
+        catSymbolTrueNorthPaint.getTextBounds(trueNorthSymbol, 0, trueNorthSymbol.length, tempTextBounds)
+        trueSymbolHeight = tempTextBounds.height().toFloat()
+        trueSymbolBottom = tempTextBounds.bottom.toFloat()
+        trueSymbolWidth = catSymbolTrueNorthPaint.measureText(trueNorthSymbol)
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        modeSymbolRadius = -1f
+        recycleBezelBitmap()
+    }
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        if (visibility != VISIBLE) stopMotion(snap = true)
+    }
+
     override fun onDetachedFromWindow() {
+        stopMotion(snap = true)
+        recycleBezelBitmap()
         super.onDetachedFromWindow()
         mediaPlayer?.release()
         mediaPlayer = null
