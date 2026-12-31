@@ -47,6 +47,17 @@ internal fun wrap360(deg: Float): Float {
     return if (wrapped < 0f) wrapped + 360f else wrapped
 }
 
+/** Nearest whole degree in `[0, 360)`. 359.6° reads as 0. */
+internal fun roundedBearing(deg: Float): Int {
+    val whole = wrap360(deg + 0.5f).toInt()
+    return if (whole >= 360) 0 else whole
+}
+
+/** Direction 12 o'clock points. True heading adds declination only when the caller has one. */
+internal fun displayedHeading(magneticDeg: Float, trueNorth: Boolean, declinationDeg: Float): Float {
+    return if (trueNorth) wrap360(magneticDeg + declinationDeg) else wrap360(magneticDeg)
+}
+
 /** Shortest signed turn from [from] to [to], in `(-180, 180]`. */
 internal fun shortestDelta(from: Float, to: Float): Float {
     var delta = wrap360(to) - wrap360(from)

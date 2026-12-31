@@ -2,7 +2,7 @@
 
 **Navigate with Precision: A compass for the Pixel Watch 5**
 
-**Version 2.2** (`versionCode` 22) · package `com.compass_cat` · Wear OS 7 on the Pixel Watch 5, and Wear OS 5 or later on earlier watches
+**Version 2.3** (`versionCode` 23) · package `com.compass_cat` · Wear OS 7 on the Pixel Watch 5, and Wear OS 5 or later on earlier watches
 
 ![Compass Cat on a Pixel Watch 5](docs/compass-cat-face.jpg)
 
@@ -19,7 +19,7 @@ If Compass Cat brings value to your adventures, please consider making a small c
 
 ## Pixel Watch 5
 
-Compass Cat 2.2 targets Wear OS 7 (Android 17, API 37), the system on the Pixel Watch 5.
+Compass Cat 2.3 targets Wear OS 7 (Android 17, API 37), the system on the Pixel Watch 5.
 
 *   **Both sizes:** 41 mm at 408×408 and 45 mm at 456×456. The face scales to the round display.
 *   **Crown:** Turn the crown to rotate the bezel. **BRG** is that bearing.
@@ -28,11 +28,11 @@ Compass Cat 2.2 targets Wear OS 7 (Android 17, API 37), the system on the Pixel 
 
 ## Install
 
-Download [CompassCat-2.2.apk](https://github.com/va3fod/compass_cat/releases/download/v2.2/CompassCat-2.2.apk) from the [v2.2 release](https://github.com/va3fod/compass_cat/releases/tag/v2.2).
+Download [CompassCat-2.3.apk](https://github.com/va3fod/compass_cat/releases/download/v2.3/CompassCat-2.3.apk) from the [v2.3 release](https://github.com/va3fod/compass_cat/releases/tag/v2.3). This build is about 7 MB. It is signed with the same debug key as earlier sideloads, and it is not minified, so `adb install -r` replaces the app already on the watch.
 
-Connect the Pixel Watch 5 with wireless debugging, then install or replace the current app:
+Connect the Pixel Watch with wireless debugging, then install or replace the current app:
 
-    adb install -r CompassCat-2.2.apk
+    adb install -r CompassCat-2.3.apk
 
 The package id is `com.compass_cat`. If a copy from before the rename is still on the watch, remove that old app:
 
@@ -40,18 +40,19 @@ The package id is `com.compass_cat`. If a copy from before the rename is still o
 
 ## Key Features
 
-*   **Compass rose:** N, E, S, and W with degree ticks. The crown rotates the bezel, and **BRG** is that bezel bearing.
-*   **Both norths at once:** A **red triangle** marks Magnetic North. A **blue triangle** marks True North, offset by the local declination. Neither marker is hidden.
+*   **Compass rose:** N, E, S, and W with degree ticks. The crown rotates the bezel, and **BRG** is that bezel bearing. **HDG** is the direction 12 o'clock is pointing, in the same magnetic or true reference.
+*   **Bezel lock:** Double-tap the center. A locked bezel ignores the crown. The magnetic / true tap still converts the course. A small lock sits under the top index.
+*   **Both norths at once:** A **filled triangle** marks Magnetic North. In the normal theme it is red, and True North is a **blue filled triangle**. In the red and green themes both markers use that color: magnetic stays filled, true north is an outline. Neither marker is hidden.
 *   **Reference toggle:** Tap the cat icon to switch the course between magnetic (`°M`, 🐈) and true (`°T`, 🐾). The direction you are following stays the same. True bearing is magnetic bearing plus declination, and the bezel turns by that amount. If the letter N was on the red triangle, it lands on the blue one. West declination (a negative number on the face) lowers the true reading and turns the card clockwise.
-*   **Waypoint needle:** After you save a waypoint, the **yellow needle** points along the true bearing to it. With no waypoint saved, that needle is hidden. The fixed marker at 12 o'clock is the bezel bearing index, not a waypoint.
+*   **Waypoint needle:** After you save a waypoint, the **yellow needle** points along the true bearing to it. Double-tap the edge to clear it. Within 20 m the needle is replaced by **HERE**, so a point under your feet does not aim you north. With no waypoint saved, that needle is hidden. The fixed marker at 12 o'clock is the bezel bearing index, not a waypoint.
 *   **Themes:** Long-press the center to cycle **Normal** (white and black), **Tactical Red**, and **NVG Green**.
-*   **GPS readouts:** Speed (km/h), altitude (m), local time, magnetic declination, and latitude / longitude.
+*   **GPS readouts:** Speed (km/h), altitude (m), local time, magnetic declination, and latitude / longitude. Speed, altitude, and declination stay blank until a sane fix arrives. A single wild speed or height is ignored. After a good height fix, altitude follows the watch barometer.
 *   **Level bubble:** A clinometer on the right side of the face.
 *   **Calibration warning:** A figure-8 and **CALIBRATE (8)** appear when the rotation sensor is unreliable.
 *   **Ambient mode:** Always-on display uses a grayscale face with simplified ticks and the text readouts. Live north markers stay hidden in ambient mode so a stale heading is not shown.
 *   **Battery use:** The rotation sensor runs at the UI sampling rate, GPS updates every 15 seconds while the app is active, and GPS slows to once a minute in ambient mode.
-*   **Callsign screen:** Long-press the cat icon for 2 seconds to show **VA3FOD**, the app version (read from the build, currently **v2.2**), and support details. Double-tap to return to the compass.
-*   **Squirrel Chase:** Double-tap the cat icon on the compass to start the easter egg.
+*   **Callsign screen:** Long-press the cat icon for 2 seconds to show **VA3FOD**, the app version (read from the build, currently **v2.3**), and support details. Double-tap to return to the compass.
+*   **Squirrel Chase:** Double-tap the cat icon on the compass to start the easter egg. Double-tap anywhere to leave it. The meow stops when you leave the app.
 
 ## How to Use
 
@@ -60,14 +61,16 @@ The package id is `com.compass_cat`. If a copy from before the rename is still o
     *   **Blue triangle** = True North.
     *   **Yellow needle** = saved waypoint. It is drawn only after a waypoint is set.
 
-2.  **Two-second long presses:**
+2.  **Two-second long presses.** A ring fills while the hold is counting:
     *   **Center:** cycle themes (Normal, then Red, then Green).
     *   **Edge / bezel:** save a waypoint at your current location.
     *   **Cat icon:** open the callsign screen. It stays up until you double-tap.
 
-3.  **Cat icon taps, on the compass:**
-    *   **Single tap:** toggle magnetic (`°M`, 🐈) and true (`°T`, 🐾). The bezel turns by the declination so the same course is shown in the other reference.
-    *   **Double tap:** start **Squirrel Chase**.
+3.  **Short taps:**
+    *   **Cat icon, single tap:** toggle magnetic (`°M`, 🐈) and true (`°T`, 🐾). The bezel turns by the declination so the same course is shown in the other reference.
+    *   **Cat icon, double tap:** start **Squirrel Chase**. Double-tap again to leave.
+    *   **Center, double tap:** lock or unlock the bezel.
+    *   **Edge, double tap:** clear the saved waypoint.
 
 4.  **Calibration:**
     *   If you see the figure-8 or **CALIBRATE (8)**, move the watch through a large figure-8 until the warning clears.
@@ -76,10 +79,21 @@ The package id is `com.compass_cat`. If a copy from before the rename is still o
 
 *   **Language:** Kotlin
 *   **Platform:** Pixel Watch 5 on Wear OS 7 (API 37). Also runs on Wear OS 5 and 6, including the Pixel Watch 3 and 4.
-*   **Sensors:** `TYPE_ROTATION_VECTOR`, GPS
+*   **Sensors:** `TYPE_ROTATION_VECTOR`, GPS, and the barometer when the watch has one
 *   **UI:** Custom `View` drawing on `Canvas`
 
 ## Changelog
+
+### v2.3
+*   **Heading:** **HDG** is the direction 12 o'clock points. **BRG** stays the bezel course.
+*   **GPS:** Speed, altitude, and declination stay blank until a sane sample. Spikes such as a 376 km/h reading or a 1000 m city altitude are dropped. Altitude then follows the barometer.
+*   **Waypoint:** Double-tap the edge to clear it. Within 20 m the face says **HERE** instead of pointing north.
+*   **Bezel lock:** Double-tap the center. The crown cannot move a locked course. The set course, theme, reference, and waypoint are kept across a restart.
+*   **Night themes:** Magnetic north stays a filled triangle and true north becomes an outline, both in the theme color, so red and green mode do not paint the two norths the same shape.
+*   **Clock:** Local time keeps ticking when GPS is off.
+*   **Ambient:** The grayscale face shifts a few pixels each minute.
+*   **Squirrel Chase:** It runs on its own frame loop, and a double-tap leaves it. The meow stops if you leave the app.
+*   **Install size:** The sideload APK is the release build, about 7 MB. It uses the same debug signature as earlier installs, and it is not minified.
 
 ### v2.2
 *   **Smooth bezel:** Crown and bezel motion eases onto the target angle instead of jumping one detent at a time. The dial is rotated as a cached image so the ticks stay smooth.

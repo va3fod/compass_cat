@@ -4,7 +4,15 @@ import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.content.Context
-import android.graphics.*
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.Rect
+import android.graphics.RectF
+import android.graphics.Typeface
 import android.hardware.SensorManager
 import android.media.MediaPlayer
 import android.os.Handler
@@ -20,58 +28,195 @@ import androidx.core.graphics.toColorInt
 import androidx.core.graphics.withRotation
 import com.compass_cat.R
 import com.compass_cat.util.SmoothAngle
+import com.compass_cat.util.altitudeReadout
+import com.compass_cat.util.bezelBearing
+import com.compass_cat.util.courseReadout
+import com.compass_cat.util.declinationReadout
+import com.compass_cat.util.displayedHeading
 import com.compass_cat.util.referenceSwitchCardTurn
+import com.compass_cat.util.roundedBearing
 import com.compass_cat.util.shortestDelta
+import com.compass_cat.util.speedReadout
 import com.compass_cat.util.wrap360
-import kotlin.math.*
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.ceil
+import kotlin.math.cos
+import kotlin.math.exp
+import kotlin.math.hypot
+import kotlin.math.min
+import kotlin.math.sin
 import kotlin.random.Random
+
+data class FaceState(
+    val bezelDeg: Float,
+    val trueNorth: Boolean,
+    val themeIndex: Int,
+    val locked: Boolean,
+)
 
 class CompassView @JvmOverloads constructor(
     context: Context, attrs: AttributeSet? = null, defStyle: Int = 0,
 ) : View(context, attrs, defStyle) {
 
-    // --- Constants ---
     private val doubleTapTimeoutMs = 300L
     private val singleTapConfirmDelayMs = (doubleTapTimeoutMs + 50L)
-    private val hideSecretTextDelayMs = 2000L
+    private val longPressMs = 2000L
     private val squirrelCatchThresholdDp = 15f
-    private val squirrelSpeedFactor = 0.02f
     private val catMoveTimeoutMs = 400L
     private val fireworksDurationMs = 3000L
     private val fireworksParticleCount = 75
     private val fireworksMinSpeedFactor = 0.9f
     private val fireworksMaxSpeedFactor = 1.5f
+    private val zoneSymbol = 1
+    private val zoneCenter = 2
+    private val zoneEdge = 3
+    private val zoneOverlay = 4
 
-    // --- Paints ---
-    private val bezelPaint = Paint().apply { color = Color.WHITE; strokeWidth = 2f; style = Paint.Style.STROKE; isAntiAlias = true }
-    private val readoutPaint = Paint().apply { color = Color.WHITE; textSize = 30f; textAlign = Paint.Align.CENTER; isAntiAlias = true; typeface = Typeface.DEFAULT_BOLD }
+    private val bezelPaint = Paint().apply {
+        color = Color.WHITE
+        strokeWidth = 2f
+        style = Paint.Style.STROKE
+        isAntiAlias = true
+    }
+    private val readoutPaint = Paint().apply {
+        color = Color.WHITE
+        textSize = 26f
+        textAlign = Paint.Align.CENTER
+        isAntiAlias = true
+        typeface = Typeface.DEFAULT_BOLD
+    }
     private val bezelLabelPaint = Paint(readoutPaint).apply { isLinearText = true }
-    private val magneticReadoutPaint = Paint().apply { color = Color.RED; textSize = 30f; textAlign = Paint.Align.CENTER; isAntiAlias = true; typeface = Typeface.DEFAULT_BOLD }
-    private val trueNorthReadoutPaint = Paint().apply { color = Color.BLUE; textSize = 30f; textAlign = Paint.Align.CENTER; isAntiAlias = true; typeface = Typeface.DEFAULT_BOLD }
-    private val magneticNeedlePaint = Paint().apply { color = Color.RED; style = Paint.Style.FILL; isAntiAlias = true }
-    private val trueNorthNeedlePaint = Paint().apply { color = Color.BLUE; style = Paint.Style.FILL; isAntiAlias = true }
-    private val bearingMarkerPaint = Paint().apply { color = "#ADD8E6".toColorInt(); style = Paint.Style.FILL; isAntiAlias = true }
-    private val catSymbolMagneticPaint = Paint().apply { color = Color.RED; textSize = 45f; textAlign = Paint.Align.CENTER; isAntiAlias = true }
-    private val catSymbolTrueNorthPaint = Paint().apply { color = Color.BLUE; textSize = 45f; textAlign = Paint.Align.CENTER; isAntiAlias = true }
-    private val bubbleLevelOutlinePaint = Paint().apply { color = Color.DKGRAY; style = Paint.Style.STROKE; strokeWidth = 3f; isAntiAlias = true }
-    private val bubbleLevelBubblePaint = Paint().apply { color = "#88FFFFFF".toColorInt(); style = Paint.Style.FILL; isAntiAlias = true }
-    private val secretTextPaint = Paint().apply { color = Color.RED; textSize = 100f; textAlign = Paint.Align.CENTER; isAntiAlias = true; typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD) }
-    private val versionTextPaint = Paint().apply { color = Color.WHITE; textSize = 30f; textAlign = Paint.Align.CENTER; isAntiAlias = true; typeface = Typeface.DEFAULT }
-    private val donationTextPaint = Paint().apply { color = Color.YELLOW; textSize = 22f; textAlign = Paint.Align.CENTER; isAntiAlias = true; typeface = Typeface.DEFAULT_BOLD }
-    private val goToNeedlePaint = Paint().apply { color = Color.YELLOW; strokeWidth = 5f; style = Paint.Style.STROKE; isAntiAlias = true; strokeCap = Paint.Cap.ROUND }
+    private val magneticReadoutPaint = Paint().apply {
+        color = Color.RED
+        textSize = 26f
+        textAlign = Paint.Align.CENTER
+        isAntiAlias = true
+        typeface = Typeface.DEFAULT_BOLD
+    }
+    private val trueNorthReadoutPaint = Paint().apply {
+        color = Color.BLUE
+        textSize = 26f
+        textAlign = Paint.Align.CENTER
+        isAntiAlias = true
+        typeface = Typeface.DEFAULT_BOLD
+    }
+    private val magneticNeedlePaint = Paint().apply {
+        color = Color.RED
+        style = Paint.Style.FILL
+        isAntiAlias = true
+    }
+    private val trueNorthNeedlePaint = Paint().apply {
+        color = Color.BLUE
+        style = Paint.Style.FILL
+        isAntiAlias = true
+        strokeJoin = Paint.Join.ROUND
+    }
+    private val bearingMarkerPaint = Paint().apply {
+        color = "#ADD8E6".toColorInt()
+        style = Paint.Style.FILL
+        isAntiAlias = true
+    }
+    private val catSymbolMagneticPaint = Paint().apply {
+        color = Color.RED
+        textSize = 45f
+        textAlign = Paint.Align.CENTER
+        isAntiAlias = true
+    }
+    private val catSymbolTrueNorthPaint = Paint().apply {
+        color = Color.BLUE
+        textSize = 45f
+        textAlign = Paint.Align.CENTER
+        isAntiAlias = true
+    }
+    private val bubbleLevelOutlinePaint = Paint().apply {
+        color = Color.DKGRAY
+        style = Paint.Style.STROKE
+        strokeWidth = 3f
+        isAntiAlias = true
+    }
+    private val bubbleLevelBubblePaint = Paint().apply {
+        color = "#88FFFFFF".toColorInt()
+        style = Paint.Style.FILL
+        isAntiAlias = true
+    }
+    private val secretTextPaint = Paint().apply {
+        color = Color.RED
+        textSize = 100f
+        textAlign = Paint.Align.CENTER
+        isAntiAlias = true
+        typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+    }
+    private val versionTextPaint = Paint().apply {
+        color = Color.WHITE
+        textSize = 30f
+        textAlign = Paint.Align.CENTER
+        isAntiAlias = true
+        typeface = Typeface.DEFAULT
+    }
+    private val donationTextPaint = Paint().apply {
+        color = Color.YELLOW
+        textSize = 22f
+        textAlign = Paint.Align.CENTER
+        isAntiAlias = true
+        typeface = Typeface.DEFAULT_BOLD
+    }
+    private val goToNeedlePaint = Paint().apply {
+        color = Color.YELLOW
+        strokeWidth = 5f
+        style = Paint.Style.STROKE
+        isAntiAlias = true
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val herePaint = Paint().apply {
+        color = Color.YELLOW
+        textSize = 22f
+        textAlign = Paint.Align.CENTER
+        isAntiAlias = true
+        typeface = Typeface.DEFAULT_BOLD
+    }
+    private val holdPaint = Paint().apply {
+        color = Color.WHITE
+        style = Paint.Style.STROKE
+        strokeWidth = 6f
+        strokeCap = Paint.Cap.ROUND
+        isAntiAlias = true
+    }
+    private val lockPaint = Paint().apply {
+        color = Color.WHITE
+        isAntiAlias = true
+    }
     private val accuracyPaintHigh = Paint().apply { color = Color.GREEN; style = Paint.Style.FILL }
     private val accuracyPaintMedium = Paint().apply { color = Color.YELLOW; style = Paint.Style.FILL }
     private val accuracyPaintLow = Paint().apply { color = Color.RED; style = Paint.Style.FILL }
     private val accuracyPaintUnreliable = Paint().apply { color = Color.GRAY; style = Paint.Style.FILL }
+    private val accuracyPaintThemed = Paint().apply { color = Color.WHITE; style = Paint.Style.FILL }
+    private val squirrelPaint = Paint().apply {
+        color = "#FFA500".toColorInt()
+        textSize = 40f
+        textAlign = Paint.Align.CENTER
+        isAntiAlias = true
+    }
+    private val fireworksParticlePaint = Paint().apply {
+        strokeWidth = 6f
+        style = Paint.Style.FILL
+        isAntiAlias = true
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val fireworkColors = listOf(
+        Color.YELLOW, Color.RED, Color.WHITE, Color.CYAN, Color.MAGENTA, Color.GREEN,
+        "#FF8C00".toColorInt(), "#FF1493".toColorInt(),
+    )
+    private val warningPaint = Paint().apply {
+        textAlign = Paint.Align.CENTER
+        isAntiAlias = true
+        typeface = Typeface.DEFAULT_BOLD
+    }
+    private val scratchPath = Path()
+    private val holdOval = RectF()
+    private val tempTextBounds = Rect()
 
-    // Easter Egg Paints
-    private val squirrelPaint = Paint().apply { color = "#FFA500".toColorInt(); textSize = 40f; textAlign = Paint.Align.CENTER; isAntiAlias = true }
-    private val fireworksParticlePaint = Paint().apply { strokeWidth = 6f; style = Paint.Style.FILL; isAntiAlias = true; strokeCap = Paint.Cap.ROUND }
-    private val fireworkColors = listOf(Color.YELLOW, Color.RED, Color.WHITE, Color.CYAN, Color.MAGENTA, Color.GREEN, "#FF8C00".toColorInt(), "#FF1493".toColorInt())
-
-    // --- Path & Symbols ---
-    private val trueNorthMarkerPath = Path()
-    private val magneticNorthMarkerPath = Path()
     private val magneticNorthSymbol = "🐈"
     private val trueNorthSymbol = "🐾"
     private val secretText = "VA3FOD"
@@ -79,36 +224,33 @@ class CompassView @JvmOverloads constructor(
     private val donationEmail = "aschiuta@gmail.com"
     private val squirrelSymbol = "🐿️"
 
-    // --- Reusable Rects ---
-    private val tempTextBounds = Rect()
-
-    // --- State Variables ---
     private var magneticNeedleDeg = 0f
     private var pitchDeg = 0f
     private var rollDeg = 0f
     private var bezelRotationDeg = 0f
-    private var speedKmh = 0f
-    private var altitudeM = 0f
-    private var declDeg = 0f
-    private var localTime = ""
-    private var utcTime = ""
+    private var speedKmh: Float? = null
+    private var altitudeM: Float? = null
+    private var declDeg: Float? = null
+    private var localTime = "--:--"
     private var latStr = "---"
     private var lonStr = "---"
     private var showTrueNorth = false
-    private var currentThemeIndex = 0 // 0: NORMAL, 1: TACTICAL_RED, 2: NVG_GREEN
+    private var currentThemeIndex = 0
     private var waypointBearing: Float? = null
+    private var waypointArrived = false
+    private var bezelLocked = false
     private var symbolBounds = RectF()
     private val symbolClickPadding = 20f
     private var sensorAccuracyLevel: Int = SensorManager.SENSOR_STATUS_UNRELIABLE
     private var isAmbientMode = false
     private var isLowBitAmbient = false
     private var burnInProtectionRequired = false
+    private var burnInShiftX = 0f
+    private var burnInShiftY = 0f
+    private var ambientShiftStep = 0
     private val rotarySensitivity = 4.0f
     private var lastRotaryEventTime = Long.MIN_VALUE
 
-    // Crown and bezel samples arrive in uneven bursts. The target absorbs every
-    // sample immediately; the drawn angle eases toward it on vsync so the rose
-    // turns instead of stepping. The loop stops as soon as the rose catches up.
     private val bezelAngle = SmoothAngle(
         circular = false,
         baseTauSec = 0.055f,
@@ -116,6 +258,7 @@ class CompassView @JvmOverloads constructor(
         settleDeg = 0.03f,
         wakeDeg = 0f,
     )
+    private var bezelGliding = false
     private var hasHeading = false
     private var motionPosted = false
     private var lastFrameNanos = 0L
@@ -141,62 +284,92 @@ class CompassView @JvmOverloads constructor(
     private var trueSymbolWidth = 0f
     private var trueSymbolHeight = 0f
     private var trueSymbolBottom = 0f
-    private val readoutLines = arrayOf("", "", "", "", "", "", "")
-    private var cachedBearingInt = Int.MIN_VALUE
+    private val readoutLines = Array(8) { "" }
+    private var cachedBearingBits = Float.NaN.toBits()
     private var cachedBrgTrue = false
-    private var cachedSpdBits = Float.NaN.toBits()
-    private var cachedAltBits = Float.NaN.toBits()
-    private var cachedDeclBits = Float.NaN.toBits()
+    private var cachedHeadingKey = Int.MIN_VALUE
+    private var cachedSpeedKnown = false
+    private var cachedSpeedBits = 0
+    private var cachedAltKnown = false
+    private var cachedAltBits = 0
+    private var cachedDeclKnown = false
+    private var cachedDeclBits = 0
     private var cachedLocal = "\u0000"
     private var cachedLat = "\u0000"
     private var cachedLon = "\u0000"
 
-    // Interaction State
     private var isHoldingSymbol = false
     private var isHoldingCenter = false
     private var isHoldingEdge = false
+    private var holdStartedAtMs = 0L
+    private var holdProgress = 0f
     private var showSecretText = false
     private var lastTapTimeMs = 0L
+    private var lastTapZone = 0
     private val interactionHandler = Handler(Looper.getMainLooper())
     private var longPressRunnable: Runnable? = null
     private var singleTapRunnable: Runnable? = null
-    private val hideSecretTextRunnable = Runnable {
-        showSecretText = false
-        invalidate()
+    private val holdTick = object : Runnable {
+        override fun run() {
+            if (!isHoldingSymbol && !isHoldingCenter && !isHoldingEdge) {
+                holdProgress = 0f
+                return
+            }
+            val elapsed = SystemClock.elapsedRealtime() - holdStartedAtMs
+            holdProgress = (elapsed / longPressMs.toFloat()).coerceIn(0f, 1f)
+            invalidate()
+            if (holdProgress < 1f) interactionHandler.postDelayed(this, 32L)
+        }
     }
 
-    // Easter Egg State
     private var isEasterEggModeActive = false
     private var mediaPlayer: MediaPlayer? = null
-    private var catPositionX: Float = 0f
-    private var catPositionY: Float = 0f
-    private var squirrelPositionX: Float = 0f
-    private var squirrelPositionY: Float = 0f
-    private var isCaught: Boolean = false
-    private var lastCatMoveTimeMs: Long = 0L
-    private var catchThresholdPx: Float = 0f
-    private var isFireworksActive: Boolean = false
+    private var catPositionX = 0f
+    private var catPositionY = 0f
+    private var squirrelPositionX = 0f
+    private var squirrelPositionY = 0f
+    private var isCaught = false
+    private var lastCatMoveTimeMs = 0L
+    private var catchThresholdPx = 0f
+    private var isFireworksActive = false
     private val fireworksParticles = mutableListOf<FireworkParticle>()
     private var fireworksAnimator: ValueAnimator? = null
-    private var lastFireworksUpdate: Long = 0L
+    private var lastFireworksUpdate = 0L
+    private var calibrationPulsePosted = false
+    private val calibrationPulse = Runnable {
+        calibrationPulsePosted = false
+        if (!needsCalibrationPulse()) return@Runnable
+        invalidate()
+        postCalibrationPulse()
+    }
+
+    private var onWaypointSetListener: (() -> Unit)? = null
+    private var onWaypointClearListener: (() -> Unit)? = null
+    private var onFaceChangedListener: (() -> Unit)? = null
+
+    private val colorAccentNormal = "#ADD8E6".toColorInt()
+    private val colorBubbleRed = "#44FF0000".toColorInt()
+    private val colorBubbleGreen = "#4400FF00".toColorInt()
+    private val colorBubbleNormal = "#88FFFFFF".toColorInt()
+    private val ambientShifts = arrayOf(-3f to -2f, 3f to -2f, 2f to 3f, -2f to 2f)
 
     init {
         isHapticFeedbackEnabled = true
         isFocusable = true
         isFocusableInTouchMode = true
-        // Keep initialization light to prevent ANR/Black Screen
     }
 
-    // --- Setters ---
     fun setSensorData(azimuth: Float, pitch: Float, roll: Float) {
         val nextHeading = wrap360(azimuth)
-        // Sub-pixel sensor noise used to redraw the whole face at 15 Hz while
-        // the watch was still. Hold the last visible sample until the move is real.
         val headingMoved = !hasHeading || abs(shortestDelta(magneticNeedleDeg, nextHeading)) >= 0.2f
         val levelMoved = !hasHeading || abs(pitch - pitchDeg) >= 0.35f || abs(roll - rollDeg) >= 0.35f
-        if (!headingMoved && !levelMoved) return
+        if (isEasterEggModeActive) {
+            pitchDeg = pitch
+            rollDeg = roll
+        }
+        if (!headingMoved && !levelMoved && !isEasterEggModeActive) return
         if (headingMoved) magneticNeedleDeg = nextHeading
-        if (levelMoved) {
+        if (levelMoved && !isEasterEggModeActive) {
             pitchDeg = pitch
             rollDeg = roll
         }
@@ -207,43 +380,78 @@ class CompassView @JvmOverloads constructor(
     }
 
     fun setBezelRotation(angle: Float) {
+        if (bezelLocked) return
         val desired = wrap360(angle)
         bezelAngle.add(shortestDelta(wrap360(bezelAngle.target), desired))
         afterBezelTargetChanged()
     }
 
-    fun setGpsData(speed: Float, altitude: Float, decl: Float, local: String, utc: String, lat: String = "---", lon: String = "---") {
-        if (speedKmh == speed && altitudeM == altitude && declDeg == decl &&
-            localTime == local && utcTime == utc && latStr == lat && lonStr == lon
-        ) {
-            return
-        }
+    fun setGpsData(speed: Float?, altitude: Float?, decl: Float?, lat: String = "---", lon: String = "---") {
+        if (speedKmh == speed && altitudeM == altitude && declDeg == decl && latStr == lat && lonStr == lon) return
         speedKmh = speed
         altitudeM = altitude
         declDeg = decl
-        localTime = local
-        utcTime = utc
         latStr = lat
         lonStr = lon
         invalidate()
     }
 
-    fun setWaypointBearing(bearing: Float?) {
-        if (waypointBearing == bearing) return
-        waypointBearing = bearing
+    fun setLocalTime(local: String) {
+        if (localTime == local) return
+        localTime = local
         invalidate()
     }
 
-    private var onWaypointSetListener: (() -> Unit)? = null
+    fun setWaypoint(bearing: Float?, arrived: Boolean) {
+        if (waypointBearing == bearing && waypointArrived == arrived) return
+        waypointBearing = bearing
+        waypointArrived = arrived
+        invalidate()
+    }
+
     fun setOnWaypointSetListener(listener: () -> Unit) {
         onWaypointSetListener = listener
     }
 
+    fun setOnWaypointClearListener(listener: () -> Unit) {
+        onWaypointClearListener = listener
+    }
+
+    fun setOnFaceChangedListener(listener: () -> Unit) {
+        onFaceChangedListener = listener
+    }
+
+    fun captureFaceState(): FaceState {
+        return FaceState(
+            bezelDeg = wrap360(bezelAngle.target),
+            trueNorth = showTrueNorth,
+            themeIndex = currentThemeIndex,
+            locked = bezelLocked,
+        )
+    }
+
+    fun restoreFaceState(state: FaceState) {
+        showTrueNorth = state.trueNorth
+        currentThemeIndex = state.themeIndex.coerceIn(0, 2)
+        bezelLocked = state.locked
+        bezelAngle.setTarget(wrap360(state.bezelDeg))
+        bezelAngle.snap()
+        bezelGliding = false
+        publishDrawn()
+        paintsTheme = Int.MIN_VALUE
+        cachedBearingBits = Float.NaN.toBits()
+        cachedHeadingKey = Int.MIN_VALUE
+        invalidate()
+    }
+
     fun setSensorAccuracy(accuracy: Int) {
-        if (accuracy != sensorAccuracyLevel) {
-            sensorAccuracyLevel = accuracy
-            invalidate()
+        if (accuracy == sensorAccuracyLevel) {
+            postCalibrationPulse()
+            return
         }
+        sensorAccuracyLevel = accuracy
+        invalidate()
+        if (needsCalibrationPulse()) postCalibrationPulse() else stopCalibrationPulse()
     }
 
     fun setAmbientMode(
@@ -253,26 +461,52 @@ class CompassView @JvmOverloads constructor(
     ) {
         val lowBitNow = enabled && lowBit
         val burnInNow = enabled && burnInProtection
-        if (isAmbientMode != enabled || isLowBitAmbient != lowBitNow || burnInProtectionRequired != burnInNow) {
-            isAmbientMode = enabled
-            isLowBitAmbient = lowBitNow
-            burnInProtectionRequired = burnInNow
-            if (enabled) stopMotion(snap = true)
-            invalidate()
+        if (isAmbientMode == enabled && isLowBitAmbient == lowBitNow && burnInProtectionRequired == burnInNow) return
+        isAmbientMode = enabled
+        isLowBitAmbient = lowBitNow
+        burnInProtectionRequired = burnInNow
+        if (enabled) {
+            stopMotion(snap = true)
+            stopCalibrationPulse()
+            pauseChaseAudio()
+        } else {
+            burnInShiftX = 0f
+            burnInShiftY = 0f
+            postCalibrationPulse()
+            if (isEasterEggModeActive) postMotionFrame()
         }
+        invalidate()
+    }
+
+    /** Move the ambient drawing a few pixels so the same OLED cells are not lit all night. */
+    fun stepAmbientBurnIn() {
+        ambientShiftStep = (ambientShiftStep + 1) % ambientShifts.size
+        val shift = ambientShifts[ambientShiftStep]
+        burnInShiftX = shift.first
+        burnInShiftY = shift.second
+        invalidate()
+    }
+
+    fun onHostPause() {
+        pauseChaseAudio()
+        stopCalibrationPulse()
+        stopMotion(snap = true)
+    }
+
+    fun onHostResume() {
+        if (isEasterEggModeActive) postMotionFrame()
+        postCalibrationPulse()
     }
 
     fun onRotaryScroll(event: MotionEvent): Boolean {
         if (event.action != MotionEvent.ACTION_SCROLL || !event.isFromSource(InputDevice.SOURCE_ROTARY_ENCODER)) {
             return false
         }
-        // The focused view and the activity can both observe one crown event.
         if (event.eventTime == lastRotaryEventTime) return true
         lastRotaryEventTime = event.eventTime
+        if (bezelLocked) return true
         val deltaDeg = -event.getAxisValue(MotionEvent.AXIS_SCROLL) * rotarySensitivity
         if (deltaDeg == 0f) return true
-        // Add to the target, not the drawn angle. Events between frames must stack,
-        // or a fast spin is clipped back to whatever has been painted so far.
         bezelAngle.add(deltaDeg)
         afterBezelTargetChanged()
         return true
@@ -288,129 +522,90 @@ class CompassView @JvmOverloads constructor(
         invalidate()
     }
 
-    // --- Touch Event Handling ---
     override fun onTouchEvent(event: MotionEvent?): Boolean {
-        if (isEasterEggModeActive) return true // Block standard touches during easter egg
-
         if (event == null) return super.onTouchEvent(event)
-        val touchX = (event.x - (width / 2f))
-        val touchY = (event.y - (height / 2f))
-        val distFromCenter = sqrt((touchX * touchX) + (touchY * touchY))
+        if (isEasterEggModeActive) {
+            if (event.action == MotionEvent.ACTION_UP && doubleTap(zoneOverlay, System.currentTimeMillis())) {
+                deactivateEasterEggMode()
+                performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+            }
+            return true
+        }
+
+        val touchX = event.x - (width / 2f)
+        val touchY = event.y - (height / 2f)
+        val distFromCenter = hypot(touchX, touchY)
         val edgeThreshold = (min(width, height) / 2f) * 0.7f
 
-        // --- Persistent Secret Screen Toggle ---
         if (showSecretText) {
-            if (event.action == MotionEvent.ACTION_UP) {
-                val currentTime = System.currentTimeMillis()
-                if ((currentTime - lastTapTimeMs) <= doubleTapTimeoutMs) {
-                    // Double tap detected: Exit secret screen
-                    showSecretText = false
-                    lastTapTimeMs = 0L
-                    performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                    invalidate()
-                } else {
-                    lastTapTimeMs = currentTime
-                }
+            if (event.action == MotionEvent.ACTION_UP && doubleTap(zoneOverlay, System.currentTimeMillis())) {
+                showSecretText = false
+                performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                invalidate()
             }
-            return true // Consume all touch events while in secret mode
+            return true
         }
 
         when (event.action) {
             MotionEvent.ACTION_DOWN -> {
                 singleTapRunnable?.let { interactionHandler.removeCallbacks(it) }
                 singleTapRunnable = null
-                interactionHandler.removeCallbacks(hideSecretTextRunnable)
-
-                if (symbolBounds.contains(touchX, touchY)) {
-                    isHoldingSymbol = true
-                    // Note: Don't set showSecretText = false immediately to allow persistence
+                val onSymbol = symbolBounds.contains(touchX, touchY)
+                val onCenter = !onSymbol && distFromCenter < (edgeThreshold / 2f)
+                val onEdge = !onSymbol && distFromCenter > edgeThreshold
+                if (onSymbol || onCenter || onEdge) {
+                    isHoldingSymbol = onSymbol
+                    isHoldingCenter = onCenter
+                    isHoldingEdge = onEdge
+                    beginHold()
                     longPressRunnable = Runnable {
-                        if (isHoldingSymbol) {
-                            showSecretText = true
-                            performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                            invalidate()
-                            longPressRunnable = null // Mark as fired
+                        longPressRunnable = null
+                        when {
+                            isHoldingSymbol -> openSecret()
+                            isHoldingCenter -> cycleTheme()
+                            isHoldingEdge -> {
+                                onWaypointSetListener?.invoke()
+                                performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                                invalidate()
+                            }
                         }
+                        clearHold()
                     }
-                    interactionHandler.postDelayed(longPressRunnable!!, 2000L) // Exactly 2s for callsign
-                    return true
-                } else if (distFromCenter < (edgeThreshold / 2f)) {
-                    // Holding center (Cycle Themes)
-                    isHoldingCenter = true
-                    longPressRunnable = Runnable {
-                        if (isHoldingCenter) {
-                            currentThemeIndex = (currentThemeIndex + 1) % 3
-                            performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                            invalidate()
-                            longPressRunnable = null // Mark as fired
-                        }
-                    }
-                    interactionHandler.postDelayed(longPressRunnable!!, 2000L) // Center long press 2s
-                    return true
-                } else if (distFromCenter > edgeThreshold) {
-                    // Holding edge (Waypoint set)
-                    isHoldingEdge = true
-                    longPressRunnable = Runnable {
-                        if (isHoldingEdge) {
-                            onWaypointSetListener?.invoke()
-                            performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                            invalidate()
-                            longPressRunnable = null // Mark as fired
-                        }
-                    }
-                    interactionHandler.postDelayed(longPressRunnable!!, 2000L) // Edge long press 2s
+                    interactionHandler.postDelayed(longPressRunnable!!, longPressMs)
                     return true
                 }
-                lastTapTimeMs = 0L
+                clearTapGesture()
             }
 
             MotionEvent.ACTION_MOVE -> {
-                if (isHoldingSymbol && (!symbolBounds.contains(touchX, touchY))) {
-                    resetSymbolInteractionState()
-                }
-                if (isHoldingCenter && (distFromCenter >= (edgeThreshold / 2f))) {
-                    resetSymbolInteractionState()
-                }
-                if (isHoldingEdge && (distFromCenter <= edgeThreshold)) {
-                    resetSymbolInteractionState()
-                }
+                if (isHoldingSymbol && !symbolBounds.contains(touchX, touchY)) resetSymbolInteractionState()
+                if (isHoldingCenter && distFromCenter >= (edgeThreshold / 2f)) resetSymbolInteractionState()
+                if (isHoldingEdge && distFromCenter <= edgeThreshold) resetSymbolInteractionState()
             }
 
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 if (isHoldingSymbol || isHoldingCenter || isHoldingEdge) {
-                    val currentTime = System.currentTimeMillis()
-                    val wasLongPress = (longPressRunnable == null)
-                    val wasHoldingSymbol = isHoldingSymbol
-                    val wasHoldingAny = (isHoldingSymbol || isHoldingCenter || isHoldingEdge)
-
+                    val now = System.currentTimeMillis()
+                    val wasLongPress = longPressRunnable == null
+                    val wasSymbol = isHoldingSymbol && symbolBounds.contains(touchX, touchY)
+                    val wasCenter = isHoldingCenter && distFromCenter < (edgeThreshold / 2f)
+                    val wasEdge = isHoldingEdge && distFromCenter > edgeThreshold
+                    val wasAny = true
                     resetSymbolInteractionState(keepSecretIfHolding = true)
-
-                    if ((event.action == MotionEvent.ACTION_UP) && wasHoldingSymbol && symbolBounds.contains(touchX, touchY)) {
-                        if (wasLongPress) {
-                            // Already handled above
-                        } else if ((currentTime - lastTapTimeMs) <= doubleTapTimeoutMs) {
-                            // --- DOUBLE TAP TRIGGER ---
-                            lastTapTimeMs = 0L
-                            activateEasterEggMode()
-                            performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                        } else {
-                            // --- SINGLE TAP TRIGGER ---
-                            lastTapTimeMs = currentTime
-                            singleTapRunnable = Runnable {
-                                toggleBearingReference()
-                                singleTapRunnable = null
-                            }
-                            interactionHandler.postDelayed(singleTapRunnable!!, singleTapConfirmDelayMs)
+                    if (event.action == MotionEvent.ACTION_UP && !wasLongPress) {
+                        when {
+                            wasSymbol -> onSymbolTap(now)
+                            wasCenter -> if (doubleTap(zoneCenter, now)) toggleBezelLock()
+                            wasEdge -> if (doubleTap(zoneEdge, now)) onWaypointClearListener?.invoke()
+                            else -> clearTapGesture()
                         }
-                    } else {
-                        lastTapTimeMs = 0L
+                    } else if (!wasLongPress) {
+                        clearTapGesture()
                     }
-                    if (wasHoldingAny) {
-                        performClick()
-                    }
+                    if (wasAny) performClick()
                     return true
                 }
-                lastTapTimeMs = 0L
+                clearTapGesture()
             }
         }
         return super.onTouchEvent(event)
@@ -421,12 +616,79 @@ class CompassView @JvmOverloads constructor(
         return true
     }
 
+    private fun onSymbolTap(now: Long) {
+        if (doubleTap(zoneSymbol, now)) {
+            singleTapRunnable?.let { interactionHandler.removeCallbacks(it) }
+            singleTapRunnable = null
+            activateEasterEggMode()
+            performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+        } else {
+            singleTapRunnable = Runnable {
+                toggleBearingReference()
+                singleTapRunnable = null
+            }
+            interactionHandler.postDelayed(singleTapRunnable!!, singleTapConfirmDelayMs)
+        }
+    }
+
+    private fun openSecret() {
+        showSecretText = true
+        clearTapGesture()
+        performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        invalidate()
+    }
+
+    private fun cycleTheme() {
+        currentThemeIndex = (currentThemeIndex + 1) % 3
+        performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        notifyFaceChanged()
+        invalidate()
+    }
+
+    private fun toggleBezelLock() {
+        bezelLocked = !bezelLocked
+        performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+        notifyFaceChanged()
+        invalidate()
+    }
+
+    private fun doubleTap(zone: Int, now: Long): Boolean {
+        val hit = lastTapZone == zone && (now - lastTapTimeMs) <= doubleTapTimeoutMs
+        if (hit) {
+            lastTapTimeMs = 0L
+            lastTapZone = 0
+        } else {
+            lastTapTimeMs = now
+            lastTapZone = zone
+        }
+        return hit
+    }
+
+    private fun clearTapGesture() {
+        lastTapTimeMs = 0L
+        lastTapZone = 0
+    }
+
+    private fun beginHold() {
+        holdStartedAtMs = SystemClock.elapsedRealtime()
+        holdProgress = 0.01f
+        interactionHandler.removeCallbacks(holdTick)
+        interactionHandler.post(holdTick)
+    }
+
+    private fun clearHold() {
+        interactionHandler.removeCallbacks(holdTick)
+        if (holdProgress == 0f) return
+        holdProgress = 0f
+        invalidate()
+    }
+
     private fun resetSymbolInteractionState(keepSecretIfHolding: Boolean = false) {
         longPressRunnable?.let { interactionHandler.removeCallbacks(it) }
         longPressRunnable = null
         singleTapRunnable?.let { interactionHandler.removeCallbacks(it) }
         singleTapRunnable = null
-
+        clearHold()
         val needsRedraw = (!keepSecretIfHolding && showSecretText) || isHoldingSymbol || isHoldingCenter || isHoldingEdge
         isHoldingSymbol = false
         isHoldingCenter = false
@@ -435,10 +697,13 @@ class CompassView @JvmOverloads constructor(
         if (needsRedraw) invalidate()
     }
 
-    // --- Easter Egg Activation/Deactivation ---
+    private fun notifyFaceChanged() {
+        onFaceChangedListener?.invoke()
+    }
+
     private fun activateEasterEggMode() {
         if (isEasterEggModeActive) return
-        if ((width == 0) || (height == 0)) return
+        if (width == 0 || height == 0) return
 
         resetSymbolInteractionState()
         isEasterEggModeActive = true
@@ -446,52 +711,24 @@ class CompassView @JvmOverloads constructor(
         isFireworksActive = false
         fireworksAnimator?.cancel()
         fireworksParticles.clear()
+        stopCalibrationPulse()
 
         if (catchThresholdPx == 0f) {
-            catchThresholdPx = (squirrelCatchThresholdDp * resources.displayMetrics.density)
+            catchThresholdPx = squirrelCatchThresholdDp * resources.displayMetrics.density
         }
 
-        val chaseContainerRadius = ((min(width / 2f, height / 2f) * 0.90f) * 0.90f)
-        val maxAngleMap = 45f
-        val rollRad = Math.toRadians(rollDeg.toDouble()).toFloat()
-        val pitchRad = Math.toRadians(pitchDeg.toDouble()).toFloat()
-
-        catPositionX = (-chaseContainerRadius * sin(rollRad) * (90f / maxAngleMap))
-        catPositionY = (chaseContainerRadius * sin(pitchRad) * (90f / maxAngleMap))
-
-        val catTotalOffset = sqrt((catPositionX * catPositionX) + (catPositionY * catPositionY))
-        if (catTotalOffset > chaseContainerRadius) {
-            val scale = (chaseContainerRadius / catTotalOffset)
-            catPositionX *= scale
-            catPositionY *= scale
-        }
-
-        // Squirrel starts opposite to the cat
-        val catAngleRad = atan2(catPositionY, catPositionX)
-        val squirrelAngleRad = (catAngleRad + PI.toFloat())
-        val squirrelDist = (chaseContainerRadius * 0.8f)
-        squirrelPositionX = (squirrelDist * cos(squirrelAngleRad))
-        squirrelPositionY = (squirrelDist * sin(squirrelAngleRad))
-
+        val chaseRadius = chaseRadius()
+        val (catX, catY) = catTarget(chaseRadius)
+        catPositionX = catX
+        catPositionY = catY
+        val catAngle = atan2(catPositionY, catPositionX)
+        val squirrelAngle = catAngle + PI.toFloat()
+        val squirrelDist = chaseRadius * 0.8f
+        squirrelPositionX = squirrelDist * cos(squirrelAngle)
+        squirrelPositionY = squirrelDist * sin(squirrelAngle)
         lastCatMoveTimeMs = SystemClock.elapsedRealtime()
-
-        if (mediaPlayer == null) {
-            try {
-                mediaPlayer = MediaPlayer.create(context, R.raw.meow)
-            } catch (_: Exception) {
-                // Ignore missing resource
-            }
-        }
-        mediaPlayer?.let {
-            if (!it.isPlaying) {
-                try {
-                    it.seekTo(0)
-                    it.start()
-                } catch (_: IllegalStateException) {
-                    // Ignore state error
-                }
-            }
-        }
+        startChaseAudio()
+        postMotionFrame()
         invalidate()
     }
 
@@ -499,38 +736,66 @@ class CompassView @JvmOverloads constructor(
         isEasterEggModeActive = false
         fireworksAnimator?.cancel()
         isFireworksActive = false
-        lastTapTimeMs = 0L
+        clearTapGesture()
+        pauseChaseAudio()
+        mediaPlayer?.let { player ->
+            try {
+                player.seekTo(0)
+            } catch (_: IllegalStateException) {
+            }
+        }
+        postCalibrationPulse()
         invalidate()
+    }
+
+    private fun startChaseAudio() {
+        if (mediaPlayer == null) {
+            try {
+                mediaPlayer = MediaPlayer.create(context, R.raw.meow)
+            } catch (_: Exception) {
+            }
+        }
+        val player = mediaPlayer ?: return
+        try {
+            if (!player.isPlaying) {
+                player.seekTo(0)
+                player.start()
+            }
+        } catch (_: IllegalStateException) {
+        }
+    }
+
+    private fun pauseChaseAudio() {
+        val player = mediaPlayer ?: return
+        try {
+            if (player.isPlaying) player.pause()
+        } catch (_: IllegalStateException) {
+        }
     }
 
     private fun startFireworksAnimation(x: Float, y: Float) {
         if (isFireworksActive) return
-        if ((width == 0) || (height == 0)) return
+        if (width == 0 || height == 0) return
 
         isFireworksActive = true
         fireworksParticles.clear()
-
         val screenRadius = min(width / 2f, height / 2f)
-
         repeat(fireworksParticleCount) {
-            val angle = (Random.nextFloat() * 2 * PI.toFloat())
-            val speed = ((Random.nextFloat() * (fireworksMaxSpeedFactor - fireworksMinSpeedFactor)) + fireworksMinSpeedFactor)
+            val angle = Random.nextFloat() * 2f * PI.toFloat()
+            val speed = (Random.nextFloat() * (fireworksMaxSpeedFactor - fireworksMinSpeedFactor)) + fireworksMinSpeedFactor
             val timeFactor = if (fireworksDurationMs > 0) (fireworksDurationMs / 1000f) else 1f
-            val velocityX = ((cos(angle) * speed * screenRadius) / timeFactor)
-            val velocityY = ((sin(angle) * speed * screenRadius) / timeFactor)
-            val color = fireworkColors.random()
-            fireworksParticles.add(FireworkParticle(x, y, velocityX, velocityY, color))
+            val velocityX = (cos(angle) * speed * screenRadius) / timeFactor
+            val velocityY = (sin(angle) * speed * screenRadius) / timeFactor
+            fireworksParticles.add(FireworkParticle(x, y, velocityX, velocityY, fireworkColors.random()))
         }
         lastFireworksUpdate = SystemClock.elapsedRealtime()
-
         fireworksAnimator?.cancel()
         fireworksAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = fireworksDurationMs
             interpolator = AccelerateInterpolator(1.5f)
-
-            addUpdateListener { _ ->
+            addUpdateListener {
                 val currentTime = SystemClock.elapsedRealtime()
-                val deltaTime = ((currentTime - lastFireworksUpdate) / 1000f)
+                val deltaTime = (currentTime - lastFireworksUpdate) / 1000f
                 lastFireworksUpdate = currentTime
                 updateFireworks(deltaTime)
                 invalidate()
@@ -541,7 +806,7 @@ class CompassView @JvmOverloads constructor(
                         isFireworksActive = false
                         fireworksParticles.clear()
                         fireworksAnimator = null
-                        deactivateEasterEggMode() // Finish easter egg after fireworks end
+                        deactivateEasterEggMode()
                     }
 
                     override fun onAnimationCancel(animation: Animator) {
@@ -557,128 +822,85 @@ class CompassView @JvmOverloads constructor(
     }
 
     private fun updateFireworks(deltaTime: Float) {
-        if (deltaTime <= 0) return
+        if (deltaTime <= 0f) return
         val iterator = fireworksParticles.iterator()
-        val gravity = (9.8f * 50f)
-        val airResistanceFactor = (1.0f - ((1.0f - 0.99f) * deltaTime * 60f))
-
+        val gravity = 9.8f * 50f
+        val airResistanceFactor = 1f - ((1f - 0.99f) * deltaTime * 60f)
         while (iterator.hasNext()) {
             val particle = iterator.next()
-            particle.velocityY += (gravity * deltaTime)
+            particle.velocityY += gravity * deltaTime
             particle.velocityX *= airResistanceFactor
             particle.velocityY *= airResistanceFactor
-            particle.x += (particle.velocityX * deltaTime)
-            particle.y += (particle.velocityY * deltaTime)
-            particle.life -= (deltaTime * (1f / (fireworksDurationMs / 1000f)))
+            particle.x += particle.velocityX * deltaTime
+            particle.y += particle.velocityY * deltaTime
+            particle.life -= deltaTime / (fireworksDurationMs / 1000f)
             if (particle.life <= 0f) {
                 iterator.remove()
             } else {
-                // Keep particles bright for first 80% of life, then fade
                 val fadeStart = 0.2f
-                val alphaFactor = if (particle.life < fadeStart) (particle.life / fadeStart) else 1.0f
+                val alphaFactor = if (particle.life < fadeStart) (particle.life / fadeStart) else 1f
                 particle.alpha = (255 * alphaFactor).toInt().coerceIn(0, 255)
             }
         }
     }
 
-    // --- Main Drawing Loop ---
     override fun onDraw(canvas: Canvas) {
-        // SAFETY GUARD: Prevents the blank screen bug
-        if ((width == 0) || (height == 0)) return
+        if (width == 0 || height == 0) return
         super.onDraw(canvas)
-
-        // SAFETY GUARD: Explicitly clear the background
         canvas.drawColor(Color.BLACK)
 
-        val cx = (width / 2f)
-        val cy = (height / 2f)
+        val cx = width / 2f
+        val cy = height / 2f
         canvas.translate(cx, cy)
+        if (isAmbientMode) canvas.translate(burnInShiftX, burnInShiftY)
 
-        // Wear OS shifts ambient pixels when burn-in protection is on. Stay 10px inside
-        // the round edge so that shift does not clip the rose.
         val burnInInset = if (burnInProtectionRequired) 10f else 0f
         val edgeRadius = min(cx, cy) - burnInInset
-        val mainRadius = (edgeRadius * 0.90f)
-
-        // Update paint colors for Theme/Ambient
+        val mainRadius = edgeRadius * 0.90f
         ensureThemePaints()
 
-        // 1) Draw Bezel. Interactive mode rotates a cached dial so ticks and
-        // cardinal labels stay smooth at fractional degrees.
-        if (!isAmbientMode) {
-            drawCachedBezel(canvas, edgeRadius)
-        } else {
-            drawAmbientBezel(canvas, edgeRadius)
-        }
-
-        // 2) Draw Bearing Marker
-        if (!isAmbientMode) {
-            drawBearingMarker(canvas, edgeRadius)
-        }
+        if (!isAmbientMode) drawCachedBezel(canvas, edgeRadius) else drawAmbientBezel(canvas, edgeRadius)
+        if (!isAmbientMode) drawBearingMarker(canvas, edgeRadius)
 
         if (isEasterEggModeActive && !isAmbientMode) {
-            drawChaseScene(canvas, mainRadius)
-            if (isFireworksActive) {
-                drawFireworks(canvas)
-            }
+            drawChaseScene(canvas)
+            if (isFireworksActive) drawFireworks(canvas)
         } else {
-            // --- DRAW COMPASS ELEMENTS ---
-
-            // The magnetic heading is the filtered azimuth from MainActivity (filteredAzimuthDeg)
-            // To show North at the top, we rotate the rose by -heading.
-            // In ambient mode the rotation sensor is unregistered, so the heading is stale.
-            // Don't draw north markers that would silently point the wrong way.
+            val decl = declDeg ?: 0f
             if (!isAmbientMode) canvas.withRotation(-magneticNeedleDeg) {
-                // Draw Magnetic North Marker (RED Triangle) at 0 degrees on the rotating rose
                 drawNorthMarker(this, edgeRadius, magneticNeedlePaint)
-
-                // Draw True North Marker (BLUE Triangle) offset by declination
-                // For negative (West) declination, True North is CW (Right) of Magnetic North.
-                // Math: TrueNorth_Angle_On_Rose = 0 + (-declination)
-                // If declination is -10, marker is at +10 degrees on the rotating rose.
-                canvas.withRotation(-declDeg) {
+                canvas.withRotation(-decl) {
                     drawNorthMarker(this, edgeRadius, trueNorthNeedlePaint)
                 }
             }
-
-            // Waypoint Needle
             if (!isAmbientMode) {
-                // If showTrueNorth is true, we display headings relative to True North
-                // TrueHeading = MagneticHeading + Declination
-                // If MagneticHeading is 0 and Declination is -10, TrueHeading is -10 (350).
-                // Location.bearingTo() returns a TRUE-north bearing, so it must always be
-                // compared against the true heading, regardless of the M/T display mode.
-                // (Using the magnetic heading here skewed the needle by the declination.)
-                val trueHeading = (((magneticNeedleDeg + declDeg) + 360f) % 360f)
-                waypointBearing?.let { wpBearing ->
-                    canvas.withRotation(-(trueHeading - wpBearing)) {
-                        drawGoToNeedle(this, mainRadius, goToNeedlePaint)
+                if (waypointArrived) {
+                    drawHere(canvas, mainRadius)
+                } else {
+                    val trueHeading = wrap360(magneticNeedleDeg + decl)
+                    waypointBearing?.let { wpBearing ->
+                        canvas.withRotation(-(trueHeading - wpBearing)) {
+                            drawGoToNeedle(this, mainRadius, goToNeedlePaint)
+                        }
                     }
                 }
-            }
-
-            if (!isAmbientMode) {
                 drawModeSymbol(canvas, mainRadius)
                 drawBubbleLevel(canvas, mainRadius)
                 drawAccuracyIndicator(canvas, mainRadius)
+                if (bezelLocked) drawBezelLock(canvas, edgeRadius)
+                if (holdProgress > 0f) drawHoldProgress(canvas, mainRadius)
             }
-            
             drawReadouts(canvas)
-            
-            if (!isAmbientMode && (sensorAccuracyLevel == SensorManager.SENSOR_STATUS_UNRELIABLE)) {
+            if (!isAmbientMode && sensorAccuracyLevel == SensorManager.SENSOR_STATUS_UNRELIABLE) {
                 drawCalibrationWarning(canvas, mainRadius)
             }
         }
 
-        if (showSecretText && !isAmbientMode) {
-            drawSecretTextOverlay(canvas)
-        }
+        if (showSecretText && !isAmbientMode) drawSecretTextOverlay(canvas)
     }
 
     private fun ensureThemePaints() {
-        if (paintsTheme == currentThemeIndex && paintsAmbient == isAmbientMode && paintsLowBit == isLowBitAmbient) {
-            return
-        }
+        if (paintsTheme == currentThemeIndex && paintsAmbient == isAmbientMode && paintsLowBit == isLowBitAmbient) return
         paintsTheme = currentThemeIndex
         paintsAmbient = isAmbientMode
         paintsLowBit = isLowBitAmbient
@@ -701,9 +923,7 @@ class CompassView @JvmOverloads constructor(
             trueNorthReadoutPaint.color = ambientColor
             trueNorthReadoutPaint.isAntiAlias = ambientAntiAlias
             magneticNeedlePaint.color = ambientColor
-            magneticNeedlePaint.strokeWidth = 4f
             trueNorthNeedlePaint.color = ambientColor
-            trueNorthNeedlePaint.strokeWidth = 4f
             return
         }
 
@@ -723,44 +943,48 @@ class CompassView @JvmOverloads constructor(
             2 -> Color.GREEN
             else -> colorAccentNormal
         }
-
+        val nightTheme = currentThemeIndex != 0
         bezelPaint.color = primary
         bezelPaint.strokeWidth = 2f
         readoutPaint.color = primary
         bezelLabelPaint.color = primary
-        magneticReadoutPaint.color = Color.RED
-        trueNorthReadoutPaint.color = if (currentThemeIndex != 0) primary else Color.BLUE
-        magneticNeedlePaint.color = Color.RED
-        magneticNeedlePaint.strokeWidth = 8f
-        trueNorthNeedlePaint.color = if (currentThemeIndex != 0) primary else Color.BLUE
-        trueNorthNeedlePaint.strokeWidth = 8f
+        magneticReadoutPaint.color = if (nightTheme) primary else Color.RED
+        trueNorthReadoutPaint.color = if (nightTheme) primary else Color.BLUE
+        magneticNeedlePaint.color = if (nightTheme) primary else Color.RED
+        magneticNeedlePaint.style = Paint.Style.FILL
+        trueNorthNeedlePaint.color = if (nightTheme) primary else Color.BLUE
+        trueNorthNeedlePaint.style = if (nightTheme) Paint.Style.STROKE else Paint.Style.FILL
+        trueNorthNeedlePaint.strokeWidth = 5f
         bearingMarkerPaint.color = accent
-        catSymbolMagneticPaint.color = Color.RED
-        catSymbolTrueNorthPaint.color = if (currentThemeIndex != 0) primary else Color.BLUE
-        bubbleLevelOutlinePaint.color = if (currentThemeIndex != 0) primary else Color.DKGRAY
+        catSymbolMagneticPaint.color = if (nightTheme) primary else Color.RED
+        catSymbolTrueNorthPaint.color = if (nightTheme) primary else Color.BLUE
+        bubbleLevelOutlinePaint.color = if (nightTheme) primary else Color.DKGRAY
         bubbleLevelBubblePaint.color = when (currentThemeIndex) {
             1 -> colorBubbleRed
             2 -> colorBubbleGreen
             else -> colorBubbleNormal
         }
-        goToNeedlePaint.color = if (currentThemeIndex != 0) primary else Color.YELLOW
+        val needle = if (nightTheme) primary else Color.YELLOW
+        goToNeedlePaint.color = needle
+        herePaint.color = needle
+        holdPaint.color = primary
+        lockPaint.color = primary
+        accuracyPaintThemed.color = primary
     }
 
     private fun drawAmbientBezel(canvas: Canvas, radius: Float) {
-        // Just draw 4 major ticks for ambient mode to save pixels
         for (angle in 0 until 360 step 90) {
-            val tickInner = (radius * 0.90f)
+            val tickInner = radius * 0.90f
             val rad = Math.toRadians(angle.toDouble()).toFloat()
-            canvas.drawLine((radius * sin(rad)), (-radius * cos(rad)), (tickInner * sin(rad)), (-tickInner * cos(rad)), bezelPaint)
+            canvas.drawLine(
+                radius * sin(rad),
+                -radius * cos(rad),
+                tickInner * sin(rad),
+                -tickInner * cos(rad),
+                bezelPaint,
+            )
         }
     }
-
-    private val colorAccentNormal = "#ADD8E6".toColorInt()
-    private val colorBubbleRed = "#44FF0000".toColorInt()
-    private val colorBubbleGreen = "#4400FF00".toColorInt()
-    private val colorBubbleNormal = "#88FFFFFF".toColorInt()
-    private val warningPaint = Paint().apply { textAlign = Paint.Align.CENTER; isAntiAlias = true; typeface = Typeface.DEFAULT_BOLD }
-    private val scratchPath = Path()
 
     private fun drawCalibrationWarning(canvas: Canvas, radius: Float) {
         warningPaint.apply {
@@ -768,71 +992,69 @@ class CompassView @JvmOverloads constructor(
             textSize = 28f
             alpha = (127 + 128 * sin(SystemClock.elapsedRealtime() * 0.008f)).toInt().coerceIn(0, 255)
         }
-        
-        // Draw Figure-8 path above the text
         val f8Radius = radius * 0.08f
         val f8CenterY = -radius * 0.55f
-        
-        // Simple figure-8 approximation with two circles
         warningPaint.style = Paint.Style.STROKE
         warningPaint.strokeWidth = 3f
         canvas.drawCircle(-f8Radius, f8CenterY, f8Radius, warningPaint)
         canvas.drawCircle(f8Radius, f8CenterY, f8Radius, warningPaint)
-        
         warningPaint.style = Paint.Style.FILL
         canvas.drawText("CALIBRATE (8)", 0f, -radius * 0.4f, warningPaint)
     }
 
-    // --- Private Drawing Helpers ---
     private fun drawNorthMarker(canvas: Canvas, radius: Float, paint: Paint) {
-        val markerInnerY = (-radius * 0.90f)
-        val markerHeight = (radius * 0.08f)
-        val markerOuterY = (markerInnerY - markerHeight)
-        val markerWidth = (radius * 0.10f)
-        
+        val markerInnerY = -radius * 0.90f
+        val markerHeight = radius * 0.08f
+        val markerOuterY = markerInnerY - markerHeight
+        val markerWidth = radius * 0.10f
         val path = scratchPath
         path.reset()
         path.moveTo(0f, markerOuterY)
         path.lineTo(-(markerWidth / 2f), markerInnerY)
-        path.lineTo((markerWidth / 2f), markerInnerY)
+        path.lineTo(markerWidth / 2f, markerInnerY)
         path.close()
         canvas.drawPath(path, paint)
     }
 
     private fun drawBearingMarker(canvas: Canvas, radius: Float) {
-        val markerOuterY = (-radius * 1.0f)
-        val markerHeight = (radius * 0.1f)
-        val markerInnerY = (markerOuterY + markerHeight)
-        val markerWidth = (radius * 0.12f)
+        val markerOuterY = -radius
+        val markerHeight = radius * 0.1f
+        val markerInnerY = markerOuterY + markerHeight
+        val markerWidth = radius * 0.12f
         val path = scratchPath
         path.reset()
         path.moveTo(0f, markerOuterY)
         path.lineTo(-(markerWidth / 2f), markerInnerY)
-        path.lineTo((markerWidth / 2f), markerInnerY)
+        path.lineTo(markerWidth / 2f, markerInnerY)
         path.close()
         canvas.drawPath(path, bearingMarkerPaint)
     }
 
     private fun drawBezel(canvas: Canvas, radius: Float) {
         for (angle in 0 until 360 step 15) {
-            val isMajor = ((angle % 90) == 0)
-            val tickInner = if (isMajor) (radius * 0.90f) else (radius * 0.95f)
+            val isMajor = (angle % 90) == 0
+            val tickInner = if (isMajor) radius * 0.90f else radius * 0.95f
             val rad = Math.toRadians(angle.toDouble()).toFloat()
-            canvas.drawLine((radius * sin(rad)), (-radius * cos(rad)), (tickInner * sin(rad)), (-tickInner * cos(rad)), bezelPaint)
+            canvas.drawLine(
+                radius * sin(rad),
+                -radius * cos(rad),
+                tickInner * sin(rad),
+                -tickInner * cos(rad),
+                bezelPaint,
+            )
         }
-        val textRadius = (radius * 0.80f)
+        val textRadius = radius * 0.80f
         for ((angle, label) in listOf(0 to "N", 90 to "E", 180 to "S", 270 to "W")) {
             val rad = Math.toRadians(angle.toDouble()).toFloat()
             bezelLabelPaint.getTextBounds(label, 0, label.length, tempTextBounds)
-            val textHeightOffset = (tempTextBounds.height() / 2f)
-            canvas.drawText(label, (textRadius * sin(rad)), ((-textRadius * cos(rad)) + textHeightOffset), bezelLabelPaint)
+            val textHeightOffset = tempTextBounds.height() / 2f
+            canvas.drawText(
+                label,
+                textRadius * sin(rad),
+                (-textRadius * cos(rad)) + textHeightOffset,
+                bezelLabelPaint,
+            )
         }
-    }
-
-    private fun drawNeedle(canvas: Canvas, radius: Float, paint: Paint) {
-        val innerNeedleRadius = (radius * 0.3f)
-        val outerNeedleRadius = (radius * 0.9f)
-        canvas.drawLine(0f, -innerNeedleRadius, 0f, -outerNeedleRadius, paint)
     }
 
     private fun drawModeSymbol(canvas: Canvas, radius: Float) {
@@ -845,74 +1067,64 @@ class CompassView @JvmOverloads constructor(
             currentSymbol = magneticNorthSymbol
             currentPaint = catSymbolMagneticPaint
         }
-
         ensureModeSymbolMetrics(radius)
         val textHeight = if (showTrueNorth) trueSymbolHeight else magneticSymbolHeight
         val textWidth = if (showTrueNorth) trueSymbolWidth else magneticSymbolWidth
         val symbolBottom = if (showTrueNorth) trueSymbolBottom else magneticSymbolBottom
-        val yOffset = ((textHeight / 2f) - symbolBottom)
-
-        val symbolX = (-radius * 0.60f)
+        val yOffset = (textHeight / 2f) - symbolBottom
+        val symbolX = -radius * 0.60f
         val symbolY = 0f
-        canvas.drawText(currentSymbol, symbolX, (symbolY + yOffset), currentPaint)
-
-        symbolBounds.apply {
-            set(
-                (symbolX - (textWidth / 2f)) - symbolClickPadding,
-                ((symbolY + yOffset) - (textHeight / 2f)) - symbolClickPadding,
-                (symbolX + (textWidth / 2f)) + symbolClickPadding,
-                ((symbolY + yOffset) + (textHeight / 2f)) + symbolClickPadding,
-            )
-        }
+        canvas.drawText(currentSymbol, symbolX, symbolY + yOffset, currentPaint)
+        symbolBounds.set(
+            symbolX - (textWidth / 2f) - symbolClickPadding,
+            (symbolY + yOffset) - (textHeight / 2f) - symbolClickPadding,
+            symbolX + (textWidth / 2f) + symbolClickPadding,
+            (symbolY + yOffset) + (textHeight / 2f) + symbolClickPadding,
+        )
     }
 
     private fun drawBubbleLevel(canvas: Canvas, radius: Float) {
-        val levelCenterX = (radius * 0.60f)
+        val levelCenterX = radius * 0.60f
         val levelCenterY = 0f
-        val levelRadius = (radius * 0.15f)
+        val levelRadius = radius * 0.15f
         canvas.drawCircle(levelCenterX, levelCenterY, levelRadius, bubbleLevelOutlinePaint)
+        val (bubbleOffsetX, bubbleOffsetY) = bubbleOffset(levelRadius)
+        val bubbleRadius = levelRadius * 0.3f
+        canvas.drawCircle(levelCenterX + bubbleOffsetX, levelCenterY + bubbleOffsetY, bubbleRadius, bubbleLevelBubblePaint)
+    }
 
+    private fun bubbleOffset(levelRadius: Float): Pair<Float, Float> {
         val maxAngleMap = 45f
         val rollRad = Math.toRadians(rollDeg.toDouble()).toFloat()
         val pitchRad = Math.toRadians(pitchDeg.toDouble()).toFloat()
-        var bubbleOffsetX = (-levelRadius * sin(rollRad) * (90f / maxAngleMap))
-        var bubbleOffsetY = (levelRadius * sin(pitchRad) * (90f / maxAngleMap))
-
-        val totalOffset = sqrt((bubbleOffsetX * bubbleOffsetX) + (bubbleOffsetY * bubbleOffsetY))
-        val bubbleRadius = (levelRadius * 0.3f)
-        if (totalOffset > (levelRadius - bubbleRadius)) {
-            val scale = ((levelRadius - bubbleRadius) / totalOffset)
+        var bubbleOffsetX = -levelRadius * sin(rollRad) * (90f / maxAngleMap)
+        var bubbleOffsetY = levelRadius * sin(pitchRad) * (90f / maxAngleMap)
+        val totalOffset = hypot(bubbleOffsetX, bubbleOffsetY)
+        val bubbleRadius = levelRadius * 0.3f
+        if (totalOffset > (levelRadius - bubbleRadius) && totalOffset > 0f) {
+            val scale = (levelRadius - bubbleRadius) / totalOffset
             bubbleOffsetX *= scale
             bubbleOffsetY *= scale
         }
-        canvas.drawCircle((levelCenterX + bubbleOffsetX), (levelCenterY + bubbleOffsetY), bubbleRadius, bubbleLevelBubblePaint)
+        return bubbleOffsetX to bubbleOffsetY
     }
 
     private fun drawSecretTextOverlay(canvas: Canvas) {
-        // Center the callsign and clear the area behind it for maximum visibility
         canvas.drawColor(Color.BLACK)
-        
-        // Draw Callsign
         secretTextPaint.getTextBounds(secretText, 0, secretText.length, tempTextBounds)
         val secretYOffset = (tempTextBounds.height() / 2f) - tempTextBounds.bottom
         canvas.drawText(secretText, 0f, secretYOffset - 50f, secretTextPaint)
-        
-        // Draw Version below it
         canvas.drawText(versionText, 0f, secretYOffset + 10f, versionTextPaint)
-        
-        // Draw Donation Request
         canvas.drawText("Support: PayPal/Zelle/Interac", 0f, secretYOffset + 60f, donationTextPaint)
         canvas.drawText(donationEmail, 0f, secretYOffset + 90f, donationTextPaint)
     }
 
     private fun drawReadouts(canvas: Canvas) {
         refreshReadoutCache()
-
-        val textHeight = (readoutPaint.descent() - readoutPaint.ascent())
-        val lineSpacing = (textHeight * 1.15f)
-        val totalHeight = ((readoutLines.size - 1) * lineSpacing)
-        var currentY = ((-totalHeight / 2f) - readoutPaint.ascent())
-
+        val textHeight = readoutPaint.descent() - readoutPaint.ascent()
+        val lineSpacing = textHeight * 1.05f
+        val totalHeight = (readoutLines.size - 1) * lineSpacing
+        var currentY = (-totalHeight / 2f) - readoutPaint.ascent()
         val brgPaint = if (showTrueNorth) trueNorthReadoutPaint else magneticReadoutPaint
         for (index in readoutLines.indices) {
             val paintToUse = if (index == 0) brgPaint else readoutPaint
@@ -922,134 +1134,163 @@ class CompassView @JvmOverloads constructor(
     }
 
     private fun drawGoToNeedle(canvas: Canvas, radius: Float, paint: Paint) {
-        val finalInnerRadius = (radius * 0.65f)
-        val finalOuterRadius = (radius * 0.80f)
-        canvas.drawLine(0f, -finalInnerRadius, 0f, -finalOuterRadius, paint)
+        val inner = radius * 0.65f
+        val outer = radius * 0.80f
+        canvas.drawLine(0f, -inner, 0f, -outer, paint)
+        val path = scratchPath
+        path.reset()
+        path.moveTo(0f, -outer - radius * 0.06f)
+        path.lineTo(-radius * 0.045f, -outer + radius * 0.02f)
+        path.lineTo(radius * 0.045f, -outer + radius * 0.02f)
+        path.close()
+        val previous = paint.style
+        paint.style = Paint.Style.FILL
+        canvas.drawPath(path, paint)
+        paint.style = previous
+    }
+
+    private fun drawHere(canvas: Canvas, radius: Float) {
+        canvas.drawText("HERE", 0f, -radius * 0.78f, herePaint)
+    }
+
+    private fun drawHoldProgress(canvas: Canvas, radius: Float) {
+        val arc = radius * 0.50f
+        holdOval.set(-arc, -arc, arc, arc)
+        canvas.drawArc(holdOval, -90f, 360f * holdProgress, false, holdPaint)
+    }
+
+    private fun drawBezelLock(canvas: Canvas, radius: Float) {
+        val cx = radius * 0.22f
+        val cy = -radius * 0.78f
+        val w = radius * 0.035f
+        lockPaint.style = Paint.Style.STROKE
+        lockPaint.strokeWidth = 3f
+        canvas.drawArc(cx - w, cy - (w * 1.7f), cx + w, cy + (w * 0.2f), 180f, 180f, false, lockPaint)
+        lockPaint.style = Paint.Style.FILL
+        canvas.drawRoundRect(cx - w, cy, cx + w, cy + (w * 1.5f), 2f, 2f, lockPaint)
     }
 
     private fun drawAccuracyIndicator(canvas: Canvas, radius: Float) {
-        val indicatorRadius = (radius * 0.05f)
-        val indicatorX = (radius * 0.60f)
-        val indicatorY = ((radius * 0.15f) + (indicatorRadius * 2.5f))
-        val paintToUse = when (sensorAccuracyLevel) {
-            SensorManager.SENSOR_STATUS_ACCURACY_HIGH -> accuracyPaintHigh
-            SensorManager.SENSOR_STATUS_ACCURACY_MEDIUM -> accuracyPaintMedium
-            SensorManager.SENSOR_STATUS_ACCURACY_LOW -> accuracyPaintLow
-            else -> accuracyPaintUnreliable
+        val indicatorRadius = radius * 0.05f
+        val indicatorX = radius * 0.60f
+        val indicatorY = (radius * 0.15f) + (indicatorRadius * 2.5f)
+        val paintToUse = if (currentThemeIndex == 0) {
+            when (sensorAccuracyLevel) {
+                SensorManager.SENSOR_STATUS_ACCURACY_HIGH -> accuracyPaintHigh
+                SensorManager.SENSOR_STATUS_ACCURACY_MEDIUM -> accuracyPaintMedium
+                SensorManager.SENSOR_STATUS_ACCURACY_LOW -> accuracyPaintLow
+                else -> accuracyPaintUnreliable
+            }
+        } else {
+            accuracyPaintThemed.alpha = when (sensorAccuracyLevel) {
+                SensorManager.SENSOR_STATUS_ACCURACY_HIGH -> 255
+                SensorManager.SENSOR_STATUS_ACCURACY_MEDIUM -> 190
+                SensorManager.SENSOR_STATUS_ACCURACY_LOW -> 110
+                else -> 70
+            }
+            accuracyPaintThemed
         }
         canvas.drawCircle(indicatorX, indicatorY, indicatorRadius, paintToUse)
     }
 
-    private fun drawChaseScene(canvas: Canvas, radius: Float) {
-        val chaseContainerRadius = (radius * 0.90f)
-        val maxAngleMap = 45f
-
-        val rollRad = Math.toRadians(rollDeg.toDouble()).toFloat()
-        val pitchRad = Math.toRadians(pitchDeg.toDouble()).toFloat()
-        var targetCatX = (-chaseContainerRadius * sin(rollRad) * (90f / maxAngleMap))
-        var targetCatY = (chaseContainerRadius * sin(pitchRad) * (90f / maxAngleMap))
-
-        val catTotalOffset = sqrt((targetCatX * targetCatX) + (targetCatY * targetCatY))
-        if (catTotalOffset > chaseContainerRadius) {
-            val scale = (chaseContainerRadius / catTotalOffset)
-            targetCatX *= scale
-            targetCatY *= scale
-        }
-
-        val dxCat = (targetCatX - catPositionX)
-        val dyCat = (targetCatY - catPositionY)
-        val distMovedCat = sqrt((dxCat * dxCat) + (dyCat * dyCat))
-        val currentTime = SystemClock.elapsedRealtime()
-
-        if (distMovedCat > 2.0f) {
-            lastCatMoveTimeMs = currentTime
-        }
-        catPositionX = targetCatX
-        catPositionY = targetCatY
-
-        if (!isCaught) {
-            val deltaX = (catPositionX - squirrelPositionX)
-            val deltaY = (catPositionY - squirrelPositionY)
-            val distance = sqrt((deltaX * deltaX) + (deltaY * deltaY))
-
-            if (distance < catchThresholdPx) {
-                isCaught = true
-                squirrelPositionX = catPositionX
-                squirrelPositionY = catPositionY
-                performHapticFeedback(HapticFeedbackConstants.REJECT)
-                // Start fireworks at the point of capture
-                startFireworksAnimation(catPositionX, catPositionY)
-            } else {
-                if ((currentTime - lastCatMoveTimeMs) > catMoveTimeoutMs) {
-                    if (distance > 0) {
-                        val moveX = ((deltaX / distance) * (distance * squirrelSpeedFactor))
-                        val moveY = ((deltaY / distance) * (distance * squirrelSpeedFactor))
-                        squirrelPositionX += moveX
-                        squirrelPositionY += moveY
-                    }
-                }
-            }
-        } else {
-            squirrelPositionX = catPositionX
-            squirrelPositionY = catPositionY
-        }
-
-        val fireworksMidPoint = (fireworksDurationMs / 3f)
+    private fun drawChaseScene(canvas: Canvas) {
+        val fireworksMidPoint = fireworksDurationMs / 3f
         val currentPlayTime = (fireworksAnimator?.currentPlayTime ?: 0L).toFloat()
-        val drawSymbolsDuringFireworks = (!isFireworksActive) || (currentPlayTime < fireworksMidPoint) ||
-                (currentPlayTime > (fireworksDurationMs - fireworksMidPoint))
+        val drawSymbols = !isFireworksActive || currentPlayTime < fireworksMidPoint ||
+            currentPlayTime > (fireworksDurationMs - fireworksMidPoint)
+        if (!drawSymbols) return
 
-        if (drawSymbolsDuringFireworks) {
-            val currentCatSymbol: String
-            val currentCatPaint: Paint
-            if (showTrueNorth) {
-                currentCatSymbol = trueNorthSymbol
-                currentCatPaint = catSymbolTrueNorthPaint
-            } else {
-                currentCatSymbol = magneticNorthSymbol
-                currentCatPaint = catSymbolMagneticPaint
-            }
-
-            currentCatPaint.getTextBounds(currentCatSymbol, 0, currentCatSymbol.length, tempTextBounds)
-            val catYOffset = ((tempTextBounds.height() / 2f) - tempTextBounds.bottom)
-
-            squirrelPaint.getTextBounds(squirrelSymbol, 0, squirrelSymbol.length, tempTextBounds)
-            val squirrelYOffset = ((tempTextBounds.height() / 2f) - tempTextBounds.bottom)
-
-            canvas.drawText(currentCatSymbol, catPositionX, (catPositionY + catYOffset), currentCatPaint)
-            canvas.drawText(squirrelSymbol, squirrelPositionX, (squirrelPositionY + squirrelYOffset), squirrelPaint)
+        val currentCatSymbol: String
+        val currentCatPaint: Paint
+        if (showTrueNorth) {
+            currentCatSymbol = trueNorthSymbol
+            currentCatPaint = catSymbolTrueNorthPaint
+        } else {
+            currentCatSymbol = magneticNorthSymbol
+            currentCatPaint = catSymbolMagneticPaint
         }
+        currentCatPaint.getTextBounds(currentCatSymbol, 0, currentCatSymbol.length, tempTextBounds)
+        val catYOffset = (tempTextBounds.height() / 2f) - tempTextBounds.bottom
+        squirrelPaint.getTextBounds(squirrelSymbol, 0, squirrelSymbol.length, tempTextBounds)
+        val squirrelYOffset = (tempTextBounds.height() / 2f) - tempTextBounds.bottom
+        canvas.drawText(currentCatSymbol, catPositionX, catPositionY + catYOffset, currentCatPaint)
+        canvas.drawText(squirrelSymbol, squirrelPositionX, squirrelPositionY + squirrelYOffset, squirrelPaint)
     }
 
     private fun drawFireworks(canvas: Canvas) {
-        if ((!isFireworksActive) || fireworksParticles.isEmpty()) return
+        if (!isFireworksActive || fireworksParticles.isEmpty()) return
         for (particle in fireworksParticles) {
             fireworksParticlePaint.color = particle.color
             fireworksParticlePaint.alpha = particle.alpha
-            // Sparkle effect: vary radius slightly based on current time
-            val sparkle = (1.0f + (0.3f * sin(SystemClock.elapsedRealtime() * 0.02f)))
+            val sparkle = 1f + (0.3f * sin(SystemClock.elapsedRealtime() * 0.02f))
             val radius = (fireworksParticlePaint.strokeWidth / 2f) * sparkle
             canvas.drawCircle(particle.x, particle.y, radius, fireworksParticlePaint)
         }
     }
 
-    data class FireworkParticle(
-        var x: Float, var y: Float,
-        var velocityX: Float, var velocityY: Float,
-        val color: Int, var alpha: Int = 255,
-        var life: Float = 1.0f,
-    )
+    private fun updateChase(dt: Float) {
+        val radius = chaseRadius()
+        if (radius <= 0f) return
+        val (targetX, targetY) = catTarget(radius)
+        if (hypot(targetX - catPositionX, targetY - catPositionY) > 2f) {
+            lastCatMoveTimeMs = SystemClock.elapsedRealtime()
+        }
+        catPositionX = targetX
+        catPositionY = targetY
+        if (isCaught) {
+            squirrelPositionX = catPositionX
+            squirrelPositionY = catPositionY
+            return
+        }
+        val deltaX = catPositionX - squirrelPositionX
+        val deltaY = catPositionY - squirrelPositionY
+        val distance = hypot(deltaX, deltaY)
+        if (distance < catchThresholdPx) {
+            isCaught = true
+            squirrelPositionX = catPositionX
+            squirrelPositionY = catPositionY
+            performHapticFeedback(HapticFeedbackConstants.REJECT)
+            startFireworksAnimation(catPositionX, catPositionY)
+            return
+        }
+        val stillFor = SystemClock.elapsedRealtime() - lastCatMoveTimeMs
+        if (stillFor > catMoveTimeoutMs && distance > 0f) {
+            val closure = 1f - exp(-dt / 3.3f)
+            squirrelPositionX += deltaX * closure
+            squirrelPositionY += deltaY * closure
+        }
+    }
+
+    private fun chaseRadius(): Float {
+        if (width == 0 || height == 0) return 0f
+        val edge = min(width, height) / 2f
+        return edge * 0.90f * 0.90f
+    }
+
+    private fun catTarget(chaseRadius: Float): Pair<Float, Float> {
+        val maxAngleMap = 45f
+        val rollRad = Math.toRadians(rollDeg.toDouble()).toFloat()
+        val pitchRad = Math.toRadians(pitchDeg.toDouble()).toFloat()
+        var x = -chaseRadius * sin(rollRad) * (90f / maxAngleMap)
+        var y = chaseRadius * sin(pitchRad) * (90f / maxAngleMap)
+        val offset = hypot(x, y)
+        if (offset > chaseRadius && offset > 0f) {
+            val scale = chaseRadius / offset
+            x *= scale
+            y *= scale
+        }
+        return x to y
+    }
 
     private fun toggleBearingReference() {
         showTrueNorth = !showTrueNorth
-        // Keep the same direction on the ground. True = magnetic + declination,
-        // and the card turns so the index number matches that course.
-        val cardTurn = referenceSwitchCardTurn(showTrueNorth, declDeg)
+        val cardTurn = referenceSwitchCardTurn(showTrueNorth, declDeg ?: 0f)
         if (cardTurn != 0f) {
             bezelAngle.add(cardTurn)
             afterBezelTargetChanged()
         }
         performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+        notifyFaceChanged()
         invalidate()
     }
 
@@ -1081,17 +1322,21 @@ class CompassView @JvmOverloads constructor(
         val moving = stepMotion(dt)
         publishDrawn()
         invalidate()
-        if (moving && isShown && !isAmbientMode) {
-            postMotionFrame()
-        } else {
-            lastFrameNanos = 0L
-        }
+        if (moving && isShown && !isAmbientMode) postMotionFrame() else lastFrameNanos = 0L
     }
 
     private fun stepMotion(dt: Float): Boolean {
         val bezelMoving = bezelAngle.step(dt)
-        if (!bezelMoving) bezelAngle.rebase()
-        return bezelMoving
+        if (bezelMoving) {
+            bezelGliding = true
+        } else if (bezelGliding) {
+            bezelGliding = false
+            bezelAngle.rebase()
+            notifyFaceChanged()
+        }
+        val chasing = isEasterEggModeActive && !isAmbientMode
+        if (chasing) updateChase(dt)
+        return bezelMoving || chasing
     }
 
     private fun publishDrawn() {
@@ -1107,12 +1352,28 @@ class CompassView @JvmOverloads constructor(
         publishDrawn()
     }
 
+    private fun needsCalibrationPulse(): Boolean {
+        return isAttachedToWindow && !isAmbientMode && !isEasterEggModeActive &&
+            sensorAccuracyLevel == SensorManager.SENSOR_STATUS_UNRELIABLE
+    }
+
+    private fun postCalibrationPulse() {
+        if (calibrationPulsePosted || !needsCalibrationPulse()) return
+        calibrationPulsePosted = true
+        postOnAnimationDelayed(calibrationPulse, 120L)
+    }
+
+    private fun stopCalibrationPulse() {
+        removeCallbacks(calibrationPulse)
+        calibrationPulsePosted = false
+    }
+
     private fun drawCachedBezel(canvas: Canvas, radius: Float) {
         if (radius <= 1f) return
         val bitmap = bezelBitmapFor(radius)
-        val cx = bitmap.width / 2f
-        val cy = bitmap.height / 2f
-        bezelDrawMatrix.setTranslate(-cx, -cy)
+        val bitmapCx = bitmap.width / 2f
+        val bitmapCy = bitmap.height / 2f
+        bezelDrawMatrix.setTranslate(-bitmapCx, -bitmapCy)
         bezelDrawMatrix.postScale(1f / bezelCacheScale, 1f / bezelCacheScale)
         bezelDrawMatrix.postRotate(bezelRotationDeg)
         canvas.drawBitmap(bitmap, bezelDrawMatrix, bezelBitmapPaint)
@@ -1120,10 +1381,7 @@ class CompassView @JvmOverloads constructor(
 
     private fun bezelBitmapFor(radius: Float): Bitmap {
         val cached = bezelBitmap
-        if (cached != null && !cached.isRecycled &&
-            bezelCacheRadius == radius &&
-            bezelCacheTheme == currentThemeIndex
-        ) {
+        if (cached != null && !cached.isRecycled && bezelCacheRadius == radius && bezelCacheTheme == currentThemeIndex) {
             return cached
         }
         val diameter = ceil((radius + bezelCachePad) * 2f * bezelCacheScale).toInt().coerceAtLeast(1)
@@ -1155,44 +1413,80 @@ class CompassView @JvmOverloads constructor(
             bitmap.recycle()
             return
         }
-        // The previous frame may still be sampling this buffer. Free it after draw.
         post {
             if (!bitmap.isRecycled) bitmap.recycle()
         }
     }
 
     private fun refreshReadoutCache() {
-        val bearingInt = (((360f - bezelRotationDeg) + 360f) % 360f).toInt()
-        if (bearingInt != cachedBearingInt || showTrueNorth != cachedBrgTrue) {
-            cachedBearingInt = bearingInt
+        val bearing = bezelBearing(bezelRotationDeg)
+        if (bearing.toBits() != cachedBearingBits || showTrueNorth != cachedBrgTrue) {
+            cachedBearingBits = bearing.toBits()
             cachedBrgTrue = showTrueNorth
-            val suffix = if (showTrueNorth) "°T" else "°M"
-            readoutLines[0] = "BRG $bearingInt$suffix"
+            readoutLines[0] = courseReadout("BRG", bearing, showTrueNorth)
         }
-        if (speedKmh.toBits() != cachedSpdBits) {
-            cachedSpdBits = speedKmh.toBits()
-            readoutLines[1] = "Spd: %.1f km/h".format(speedKmh)
+        val heading = if (hasHeading && !isAmbientMode) {
+            displayedHeading(magneticNeedleDeg, showTrueNorth, declDeg ?: 0f)
+        } else {
+            null
         }
-        if (altitudeM.toBits() != cachedAltBits) {
-            cachedAltBits = altitudeM.toBits()
-            readoutLines[2] = "Alt: %.0f m".format(altitudeM)
+        val headingKey = headingKey(heading, showTrueNorth)
+        if (headingKey != cachedHeadingKey) {
+            cachedHeadingKey = headingKey
+            readoutLines[1] = courseReadout("HDG", heading, showTrueNorth)
         }
-        if (localTime != cachedLocal) {
+        updateOptionalReadout(2, speedKmh, cachedSpeedKnown, cachedSpeedBits, ::speedReadout) { known, bits ->
+            cachedSpeedKnown = known
+            cachedSpeedBits = bits
+        }
+        updateOptionalReadout(3, altitudeM, cachedAltKnown, cachedAltBits, ::altitudeReadout) { known, bits ->
+            cachedAltKnown = known
+            cachedAltBits = bits
+        }
+        if (localTime != cachedLocal || readoutLines[4].isEmpty()) {
             cachedLocal = localTime
-            readoutLines[3] = "Loc: $localTime"
+            readoutLines[4] = "Loc: $localTime"
         }
-        if (declDeg.toBits() != cachedDeclBits) {
-            cachedDeclBits = declDeg.toBits()
-            readoutLines[4] = "Decl: %+.1f°".format(declDeg)
+        updateOptionalReadout(5, declDeg, cachedDeclKnown, cachedDeclBits, ::declinationReadout) { known, bits ->
+            cachedDeclKnown = known
+            cachedDeclBits = bits
         }
-        if (latStr != cachedLat) {
+        if (latStr != cachedLat || readoutLines[6].isEmpty()) {
             cachedLat = latStr
-            readoutLines[5] = "Lat: $latStr"
+            readoutLines[6] = "Lat: $latStr"
         }
-        if (lonStr != cachedLon) {
+        if (lonStr != cachedLon || readoutLines[7].isEmpty()) {
             cachedLon = lonStr
-            readoutLines[6] = "Lon: $lonStr"
+            readoutLines[7] = "Lon: $lonStr"
         }
+    }
+
+    private fun updateOptionalReadout(
+        index: Int,
+        value: Float?,
+        known: Boolean,
+        bits: Int,
+        format: (Float?) -> String,
+        store: (Boolean, Int) -> Unit,
+    ) {
+        val missing = value == null || value.isNaN()
+        if (missing) {
+            if (known || readoutLines[index].isEmpty()) {
+                store(false, 0)
+                readoutLines[index] = format(null)
+            }
+            return
+        }
+        val valueBits = value.toBits()
+        if (!known || valueBits != bits) {
+            store(true, valueBits)
+            readoutLines[index] = format(value)
+        }
+    }
+
+    private fun headingKey(heading: Float?, trueNorth: Boolean): Int {
+        if (heading == null) return if (trueNorth) -2 else -1
+        return roundedBearing(heading) + if (trueNorth) 1_000 else 0
     }
 
     private fun ensureModeSymbolMetrics(radius: Float) {
@@ -1214,6 +1508,11 @@ class CompassView @JvmOverloads constructor(
         recycleBezelBitmap()
     }
 
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        postCalibrationPulse()
+    }
+
     override fun onWindowVisibilityChanged(visibility: Int) {
         super.onWindowVisibilityChanged(visibility)
         if (visibility != VISIBLE) stopMotion(snap = true)
@@ -1221,8 +1520,10 @@ class CompassView @JvmOverloads constructor(
 
     override fun onDetachedFromWindow() {
         stopMotion(snap = true)
+        stopCalibrationPulse()
         recycleBezelBitmap()
         super.onDetachedFromWindow()
+        pauseChaseAudio()
         mediaPlayer?.release()
         mediaPlayer = null
         interactionHandler.removeCallbacksAndMessages(null)
@@ -1231,4 +1532,14 @@ class CompassView @JvmOverloads constructor(
         fireworksAnimator?.cancel()
         fireworksAnimator = null
     }
+
+    private data class FireworkParticle(
+        var x: Float,
+        var y: Float,
+        var velocityX: Float,
+        var velocityY: Float,
+        val color: Int,
+        var alpha: Int = 255,
+        var life: Float = 1f,
+    )
 }
