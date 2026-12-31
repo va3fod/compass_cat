@@ -63,7 +63,7 @@ The package id is `com.compass_cat`. If a copy from before the rename is still o
 *   **Calibration warning:** A figure-8 and **CALIBRATE (8)** appear when the rotation sensor is unreliable.
 *   **Ambient mode:** Always-on display uses a grayscale face with simplified ticks and the text readouts. Live north markers stay hidden in ambient mode so a stale heading is not shown.
 *   **Battery use:** The rotation sensor runs at the UI sampling rate, GPS updates every 15 seconds while the app is active, and GPS slows to once a minute in ambient mode.
-*   **Callsign screen:** Long-press the cat icon for 2 seconds to show **VA3FOD**, the app version (read from the build, currently **v2.3**), and support details. Double-tap to return to the compass.
+*   **About screen:** Long-press the cat icon for 2 seconds to show the app credits, the app version (read from the build, currently **v2.3**), and support details. Double-tap to return to the compass.
 *   **Squirrel Chase:** Double-tap the cat icon on the compass to start the easter egg. Double-tap anywhere to leave it. The meow stops when you leave the app.
 
 ## How to Use
