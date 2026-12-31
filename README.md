@@ -40,7 +40,7 @@ Compass Cat 2.3 targets Wear OS 7 (Android 17, API 37), the system on the Pixel 
 
 ## Install
 
-Download [CompassCat-2.4.apk](https://github.com/va3fod/compass_cat/releases/download/v2.4/CompassCat-2.4.apk) from the [v2.4 release](https://github.com/va3fod/compass_cat/releases/tag/v2.4). This build is about 7 MB. It is signed with the same debug key as earlier sideloads, and it is not minified, so `adb install -r` replaces the app already on the watch.
+The [v2.4 release](https://github.com/va3fod/compass_cat/releases/tag/v2.4) has the source for this version. No v2.4 APK is attached yet, because a build here would be signed with a different debug key than [CompassCat-2.3.apk](https://github.com/va3fod/compass_cat/releases/download/v2.3/CompassCat-2.3.apk). Until a matching signed build is published, install [CompassCat-2.3.apk](https://github.com/va3fod/compass_cat/releases/download/v2.3/CompassCat-2.3.apk) from the [v2.3 release](https://github.com/va3fod/compass_cat/releases/tag/v2.3). That build is about 7 MB, uses the same debug signature as earlier sideloads, and is not minified, so `adb install -r` replaces the app already on the watch.
 
 Connect the Pixel Watch with wireless debugging, then install or replace the current app:
 
