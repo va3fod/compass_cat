@@ -4,7 +4,19 @@
 
 **Version 2.3** (`versionCode` 23) · package `com.compass_cat` · Wear OS 7 on the Pixel Watch 5, and Wear OS 5 or later on earlier watches
 
-![Compass Cat on a Pixel Watch 5](docs/compass-cat-face.jpg)
+![Compass Cat on a commercial flight, reading 376 km/h](docs/compass-cat-flight.jpg)
+
+*On a commercial flight. The watch showed **376 km/h** and **1139 m**.*
+
+![Compass Cat on the trail](docs/compass-cat-trail.jpg)
+
+*On the trail.*
+
+![Compass Cat indoors, on true north](docs/compass-cat-indoors.jpg)
+
+*Indoors, on true north.*
+
+![The current Compass Cat face](docs/compass-cat-face.jpg)
 
 Compass Cat turns a Pixel Watch 5 into a navigation compass for the trail. It is built for both round sizes, 41 mm (408×408) and 45 mm (456×456), on Wear OS 7. The same build still runs on the Pixel Watch 3 and 4, and on other watches with Wear OS 5 or later.
 
