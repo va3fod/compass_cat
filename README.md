@@ -2,7 +2,7 @@
 
 **Navigate with Precision: A compass for the Pixel Watch 5**
 
-**Version 2.3** (`versionCode` 23) · package `com.compass_cat` · Wear OS 7 on the Pixel Watch 5, and Wear OS 5 or later on earlier watches
+**Version 2.4** (`versionCode` 24) · package `com.compass_cat` · Wear OS 7 on the Pixel Watch 5, and Wear OS 5 or later on earlier watches
 
 ![Compass Cat on a commercial flight, reading 376 km/h](docs/compass-cat-flight.jpg)
 
@@ -40,7 +40,7 @@ Compass Cat 2.3 targets Wear OS 7 (Android 17, API 37), the system on the Pixel 
 
 ## Install
 
-Download [CompassCat-2.3.apk](https://github.com/va3fod/compass_cat/releases/download/v2.3/CompassCat-2.3.apk) from the [v2.3 release](https://github.com/va3fod/compass_cat/releases/tag/v2.3). This build is about 7 MB. It is signed with the same debug key as earlier sideloads, and it is not minified, so `adb install -r` replaces the app already on the watch.
+Download [CompassCat-2.4.apk](https://github.com/va3fod/compass_cat/releases/download/v2.4/CompassCat-2.4.apk) from the [v2.4 release](https://github.com/va3fod/compass_cat/releases/tag/v2.4). This build is about 7 MB. It is signed with the same debug key as earlier sideloads, and it is not minified, so `adb install -r` replaces the app already on the watch.
 
 Connect the Pixel Watch with wireless debugging, then install or replace the current app:
 
@@ -63,7 +63,7 @@ The package id is `com.compass_cat`. If a copy from before the rename is still o
 *   **Calibration warning:** A figure-8 and **CALIBRATE (8)** appear when the rotation sensor is unreliable.
 *   **Ambient mode:** Always-on display uses a grayscale face with simplified ticks and the text readouts. Live north markers stay hidden in ambient mode so a stale heading is not shown.
 *   **Battery use:** The rotation sensor runs at the UI sampling rate, GPS updates every 15 seconds while the app is active, and GPS slows to once a minute in ambient mode.
-*   **About screen:** Long-press the cat icon for 2 seconds to show the app credits, the app version (read from the build, currently **v2.3**), and support details. Double-tap to return to the compass.
+*   **About screen:** Long-press the cat icon for 2 seconds to show the app credits, the app version (read from the build, currently **v2.4**), and support details. Double-tap to return to the compass.
 *   **Squirrel Chase:** Double-tap the cat icon on the compass to start the easter egg. Double-tap anywhere to leave it. The meow stops when you leave the app.
 
 ## How to Use
@@ -95,6 +95,9 @@ The package id is `com.compass_cat`. If a copy from before the rename is still o
 *   **UI:** Custom `View` drawing on `Canvas`
 
 ## Changelog
+
+### v2.4
+*   **Privacy:** Removed callsign from credits (privacy). The long-press About screen now shows **Val**. 31 Dec 2026.
 
 ### v2.3
 *   **Heading:** **HDG** is the direction 12 o'clock points. **BRG** stays the bezel course.

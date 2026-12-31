@@ -219,7 +219,7 @@ class CompassView @JvmOverloads constructor(
 
     private val magneticNorthSymbol = "🐈"
     private val trueNorthSymbol = "🐾"
-    private val secretText = "VA3FOD"
+    private val secretText = "Val"
     private var versionText = "v2.0"
     private val donationEmail = "aschiuta@gmail.com"
     private val squirrelSymbol = "🐿️"
